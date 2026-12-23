@@ -14,11 +14,27 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-555"></a>
 </p>
 
-<p align="center"><a href="README.md">English</a></p>
+<p align="center">
+  <a href="https://github.com/julioczn/flint/releases/latest">Baixar</a> ·
+  <a href="README.md">English</a>
+</p>
 
 ![Flint](docs/assets/screenshots/http.png)
 
-## Rodar
+## Instalar
+
+Baixe a versão mais recente em **[Releases](https://github.com/julioczn/flint/releases/latest)**. O Flint ainda não se
+atualiza sozinho: para atualizar, instale a versão nova por cima.
+
+- **macOS**: abra o `-arm64.dmg` (Apple Silicon) ou o `-x64.dmg` (Intel) e arraste para Aplicativos. O app não é
+  notarizado: na primeira vez, use **Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim** ou rode
+  `xattr -dr com.apple.quarantine /Applications/Flint.app`.
+- **Windows** (x64, 10 ou 11): `Flint-Setup-<versão>.exe`, sem precisar de administrador, ou o `-win-x64.zip` portátil.
+  Ainda sem assinatura: se o SmartScreen barrar, clique em **Mais informações → Executar assim mesmo**.
+- **Linux** (x64): `.deb`, `.rpm`, `.pacman` ou o `.AppImage` portátil. O pacote se chama `flint-apiclient`, e o comando
+  é `flint`. Os segredos são cifrados com o chaveiro do sistema (GNOME Keyring, KWallet); sem ele, ficam só ofuscados.
+
+## Compilar
 
 Precisa do Node.js 22.18+.
 

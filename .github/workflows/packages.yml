@@ -1,0 +1,114 @@
+name: Packages
+
+# Builds the macOS, Windows and Linux packages and checks each one starts and
+# sends requests (scripts/smoke.mts). The Linux packages are also installed and
+# started in clean Rocky Linux (RHEL/CentOS family), Fedora, Arch and Ubuntu
+# containers. Called by the release workflow; also runs on pull requests that
+# touch packaging, and by hand.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - package.json
+      - package-lock.json
+      - build/**
+      - scripts/**
+      - .github/workflows/packages.yml
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: --mac dmg zip --arm64 --x64
+            app: release/mac-arm64/Flint.app/Contents/MacOS/Flint
+          - os: windows-latest
+            target: --win nsis zip --x64
+            app: release/win-unpacked/Flint.exe
+          - os: ubuntu-latest
+            target: --linux AppImage deb rpm pacman --x64
+            app: release/linux-unpacked/flint
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      # rpmbuild for .rpm, bsdtar for the pacman package
+      - name: Linux packaging tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q rpm libarchive-tools
+      - run: npm ci
+      - run: npm run build
+      # The tests on each system: paths, shells and sockets differ.
+      - run: npm test
+      - name: Package
+        run: npx electron-builder ${{ matrix.target }} --publish never
+        env:
+          # macOS is ad-hoc signed (mac.identity "-") and Windows unsigned: don't look for certificates.
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Smoke test (macOS, Windows)
+        if: runner.os != 'Linux'
+        run: node scripts/smoke.mts ${{ matrix.app }}
+      # The installer itself: silent per-user install,
+      # then the installed copy.
+      - name: Install with the Windows installer and smoke test it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release -Filter 'Flint-Setup-*.exe' | Where-Object { $_.Name -notmatch 'uninstaller' } | Select-Object -First 1
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Flint'
+          if (-not (Test-Path (Join-Path $dir 'Uninstall Flint.exe'))) { throw "not installed in $dir" }
+          node scripts/smoke.mts (Join-Path $dir 'Flint.exe')
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node scripts/smoke.mts ${{ matrix.app }} --no-sandbox
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ runner.os }}
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/Flint-Setup-*.exe
+            !release/*__uninstaller*
+            release/*.AppImage
+            release/*.deb
+            release/*.rpm
+            release/*.pacman
+          if-no-files-found: error
+
+  linux-distros:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [rocky, fedora, arch, ubuntu]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-Linux
+          path: release
+      - name: Install and start in ${{ matrix.distro }}
+        run: scripts/ci/distro-test.sh ${{ matrix.distro }} release

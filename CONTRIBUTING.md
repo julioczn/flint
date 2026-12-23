@@ -8,7 +8,7 @@ Thanks for your interest! Bug reports, ideas and pull requests are all welcome.
 
 ## Development setup
 
-Requires **Node.js 22.18+** and macOS or Linux.
+Requires **Node.js 22.18+** and macOS, Windows or Linux.
 
 ```bash
 git clone https://github.com/julioczn/flint.git
@@ -35,5 +35,12 @@ If Electron's binary is missing after the install, run `node node_modules/electr
 - Agents must never get a secret's value, nor change data without the user's approval. The tests check it: extend them.
 - Strict TypeScript, erasable syntax only (no enums, namespaces or parameter properties).
 - Before a PR: `npm run typecheck`, `npm run build`, `npm test`, and try the app (`npm start`).
+
+## Releasing
+
+1. Set the version in `package.json` (`npm version --no-git-tag-version <version>`) and give it a section in `CHANGELOG.md`.
+2. On `main`, push the tag `v<version>`. The Release workflow builds every package, starts each one
+   (`scripts/smoke.mts`) and attaches them to a **draft** release.
+3. Read the draft and publish it.
 
 By contributing you agree that your contributions are licensed under the [MIT License](LICENSE).
