@@ -1,0 +1,82 @@
+{
+  "name": "flint",
+  "version": "0.1.0",
+  "description": "Simple desktop client for HTTP, GraphQL, JSON-RPC, gRPC and WebSocket, with an AI assistant, an MCP server and GitHub sync.",
+  "main": "out/electron/main.cjs",
+  "scripts": {
+    "dev": "tsc -p tsconfig.node.json && concurrently -k -n tsc,vite,electron \"tsc -p tsconfig.node.json --watch --preserveWatchOutput\" \"vite\" \"wait-on tcp:5198 && VITE_DEV_SERVER_URL=http://localhost:5198 electron .\"",
+    "build": "tsc -p tsconfig.node.json && vite build",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && vue-tsc -p tsconfig.app.json",
+    "test": "tsc -p tsconfig.node.json && node --test test/*.test.mjs",
+    "start": "npm run build && electron .",
+    "dist:mac": "npm run build && electron-builder --mac dmg zip --arm64 --x64",
+    "dist:linux": "npm run build && electron-builder --linux AppImage deb --x64"
+  },
+  "author": "Julio Zimmermann",
+  "license": "MIT",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "productName": "Flint",
+  "build": {
+    "appId": "dev.flint.apiclient",
+    "productName": "Flint",
+    "files": [
+      "dist/**",
+      "out/**",
+      "package.json",
+      "build/icon.png"
+    ],
+    "npmRebuild": false,
+    "directories": {
+      "output": "release"
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.png"
+    },
+    "linux": {
+      "category": "Development",
+      "icon": "build/icon.png",
+      "executableName": "flint"
+    }
+  },
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-xml": "^6.1.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.4",
+    "@grpc/reflection": "^1.0.4",
+    "@lezer/highlight": "^1.2.5",
+    "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "cm6-graphql": "^1.0.0",
+    "codemirror": "^6.0.2",
+    "concurrently": "^10.1.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.5",
+    "vue": "^3.5.48",
+    "vue-tsc": "^3.4.4",
+    "wait-on": "^8.0.5"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.6.0",
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "graphql": "^17.1.0",
+    "protobufjs": "^8.8.1",
+    "ws": "^8.23.4",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  }
+}

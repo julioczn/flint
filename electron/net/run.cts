@@ -1,0 +1,239 @@
+// A saved request → what goes over the wire → the result the window shows.
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { buildClientSchema, getIntrospectionQuery, printSchema } from 'graphql'
+import { effectiveAuth, jsonPath, kv, Resolver } from '../../shared/model.mts'
+import type { KV, Req, Variable } from '../../shared/model.mts'
+import type { GrpcMethod, RunResult, Sent } from '../../shared/bridge.mts'
+import { t } from '../../shared/i18n.mts'
+import type { Store } from '../lib/store.cts'
+import { sendHttp } from './http.cts'
+import { describeGrpc, sendGrpc, target } from './grpc.cts'
+import type { WsTarget } from './ws.cts'
+
+/** A request with its variables filled in. */
+export interface Prepared {
+  req: Req
+  method: string
+  url: string
+  /** scheme://host:port */
+  origin: string
+  headers: [string, string][]
+  /** Body text (GraphQL and JSON-RPC envelopes included). */
+  body: string
+  fields?: KV[]
+  missing: string[]
+  /** Names of the secret variables in use. */
+  secrets: string[]
+}
+
+const LOCAL = /^(localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.)/i
+const MAX_TEXT = 5 * 1024 * 1024
+const CONTENT_TYPE: Partial<Record<Req['bodyType'], string>> = { json: 'application/json', xml: 'application/xml', text: 'text/plain; charset=utf-8', form: 'application/x-www-form-urlencoded' }
+
+export function prepare(store: Store, req: Req, overrides: Variable[] = []): Prepared {
+  const vars = [...store.vars(), ...overrides]
+  const head = new Resolver(vars)
+  const inBody = new Resolver(vars)
+  const rows = (l: KV[], r = head) => l.filter((x) => x.on && x.key.trim()).map((x) => ({ ...x, key: r.text(x.key).trim(), value: r.text(x.value) }))
+
+  let url = head.text(req.url).trim()
+  if (!url) throw new Error(t('Informe a URL'))
+  const headers = rows(req.headers).map((h): [string, string] => [h.key, h.value])
+  const params = rows(req.params)
+  const has = (n: string) => headers.some(([k]) => k.toLowerCase() === n)
+
+  const auth = effectiveAuth(req, store.collection(req.collection))
+  if (auth.type === 'bearer' && auth.token && !has('authorization')) headers.push(['Authorization', `Bearer ${head.text(auth.token)}`])
+  if (auth.type === 'basic' && !has('authorization')) headers.push(['Authorization', 'Basic ' + Buffer.from(`${head.text(auth.user || '')}:${head.text(auth.password || '')}`).toString('base64')])
+  if (auth.type === 'apikey' && auth.key) {
+    if (auth.in === 'query') params.push(kv(head.text(auth.key), head.text(auth.value || '')))
+    else headers.push([head.text(auth.key), head.text(auth.value || '')])
+  }
+  if (head.missing.size) throw new Error(t('Variável sem valor: {names}|Variáveis sem valor: {names}', { n: head.missing.size, names: [...head.missing].map((n) => `{{${n}}}`).join(', ') }))
+
+  let origin: string
+  if (req.kind === 'grpc') {
+    const to = target(url)
+    origin = `${to.tls ? 'grpcs' : 'grpc'}://${to.address}`
+  } else {
+    const ws = req.kind === 'ws'
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = (LOCAL.test(url) ? (ws ? 'ws://' : 'http://') : ws ? 'wss://' : 'https://') + url
+    if (ws) url = url.replace(/^http/i, 'ws')
+    let u: URL
+    try {
+      u = new URL(url)
+    } catch {
+      throw new Error(t('URL inválida: {url}', { url }))
+    }
+    const extra = params.map((p) => `${encodeURIComponent(p.key)}=${encodeURIComponent(p.value)}`).join('&')
+    if (extra) u.search = (u.search ? u.search + '&' : '?') + extra
+    url = u.href
+    origin = `${u.protocol}//${u.host}`
+  }
+
+  let method = req.method
+  let body = ''
+  let fields: KV[] | undefined
+  if (req.kind === 'http') {
+    if (req.bodyType === 'form') {
+      body = rows(req.fields, inBody).map((f) => `${encodeURIComponent(f.key)}=${encodeURIComponent(f.value)}`).join('&')
+    } else if (req.bodyType === 'multipart') fields = rows(req.fields, inBody)
+    else if (req.bodyType !== 'none') body = inBody.text(req.body)
+    if (CONTENT_TYPE[req.bodyType] && !has('content-type')) headers.push(['Content-Type', CONTENT_TYPE[req.bodyType]!])
+  } else if (req.kind === 'graphql' || req.kind === 'jsonrpc') {
+    method = 'POST'
+    const gql = req.kind === 'graphql'
+    const json = inBody.text(gql ? req.variables : req.body).trim()
+    try {
+      if (json) JSON.parse(json)
+    } catch (e) {
+      throw new Error(gql ? t('As variáveis não são um JSON válido: {error}', { error: e.message }) : t('Os parâmetros não são um JSON válido: {error}', { error: e.message }))
+    }
+    // The user's own JSON text goes in as it is: big numbers keep every digit.
+    body = gql
+      ? `{"query":${JSON.stringify(inBody.text(req.query))}${json ? `,"variables":${json}` : ''}}`
+      : `{"jsonrpc":"2.0","id":${JSON.stringify(crypto.randomUUID())},"method":${JSON.stringify(inBody.text(req.rpcMethod))}${json ? `,"params":${json}` : ''}}`
+    if (!has('content-type')) headers.push(['Content-Type', 'application/json'])
+    if (!has('accept')) headers.push(['Accept', gql ? 'application/graphql-response+json, application/json' : 'application/json'])
+  } else {
+    method = req.kind === 'grpc' ? inBody.text(req.rpcMethod) : ''
+    body = inBody.text(req.body)
+  }
+  return { req, method, url, origin, headers, body, ...(fields && { fields }), missing: [...inBody.missing], secrets: [...new Set([...head.usedSecrets(), ...inBody.usedSecrets()])] }
+}
+
+function multipart(fields: KV[]): { type: string; body: Buffer } {
+  const boundary = '----flint' + crypto.randomBytes(12).toString('hex')
+  const esc = (s: string) => s.replace(/"/g, '%22').replace(/\r?\n/g, '%0A')
+  const parts: Buffer[] = []
+  for (const f of fields) {
+    if (f.file) {
+      let data: Buffer
+      try {
+        data = fs.readFileSync(f.value)
+      } catch {
+        throw new Error(t('Não consegui ler o arquivo {file}', { file: f.value || f.key }))
+      }
+      parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${esc(f.key)}"; filename="${esc(path.basename(f.value))}"\r\nContent-Type: application/octet-stream\r\n\r\n`), data, Buffer.from('\r\n'))
+    } else parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${esc(f.key)}"\r\n\r\n${f.value}\r\n`))
+  }
+  parts.push(Buffer.from(`--${boundary}--\r\n`))
+  return { type: `multipart/form-data; boundary=${boundary}`, body: Buffer.concat(parts) }
+}
+
+export interface RunOptions { runId: string; source: string; signal?: AbortSignal; onChunk?: (text: string) => void }
+
+export class Runner {
+  declare store: Store
+  /** Whole bodies of the latest runs, to save to a file. */
+  declare bodies: Map<string, Buffer>
+  constructor(store: Store) {
+    this.store = store
+    this.bodies = new Map()
+  }
+
+  grpcSource(p: Prepared) {
+    return { url: p.url, proto: p.req.proto, protos: this.store.doc.protos, verifyTls: p.req.verifyTls, metadata: p.headers, timeoutMs: p.req.timeout * 1000 }
+  }
+  wsTarget(p: Prepared): WsTarget {
+    return { url: p.url, headers: p.headers, verifyTls: p.req.verifyTls, timeoutMs: p.req.timeout * 1000 }
+  }
+
+  async run(p: Prepared, o: RunOptions): Promise<RunResult> {
+    const { req } = p
+    const sent: Sent = { method: p.method, url: p.url, headers: p.headers, ...(p.fields ? { fields: p.fields } : p.body && { body: p.body }) }
+    const base: RunResult = { runId: o.runId, requestId: req.id, kind: req.kind, at: Date.now(), source: o.source, ok: false, status: null, statusText: '', headers: [], body: '', contentType: '', size: 0, ms: 0, sent, ...(p.missing.length && { missing: p.missing }) }
+    const t0 = performance.now()
+    try {
+      if (req.kind === 'ws') throw new Error('ws')
+      if (req.kind === 'grpc') {
+        const r = await sendGrpc({ ...this.grpcSource(p), method: p.method, message: p.body, signal: o.signal, onChunk: o.onChunk })
+        const text = r.body
+        this.keep(o.runId, Buffer.from(text))
+        const res: RunResult = { ...base, ok: r.status === 0, status: r.status, statusText: r.statusText, headers: r.headers, trailers: r.trailers, body: text.slice(0, MAX_TEXT), truncated: text.length > MAX_TEXT, contentType: 'application/json', size: Buffer.byteLength(text), ms: r.ms, ...(r.details && { error: r.details }) }
+        this.capture(req, res, text)
+        return res
+      }
+      let headers = p.headers
+      let body: Buffer | undefined = p.body ? Buffer.from(p.body) : undefined
+      if (p.fields) {
+        const m = multipart(p.fields)
+        headers = [...headers.filter(([k]) => k.toLowerCase() !== 'content-type'), ['Content-Type', m.type]]
+        body = m.body
+      }
+      const r = await sendHttp({ method: p.method, url: p.url, headers, body, timeoutMs: req.timeout * 1000, redirects: req.redirects, verifyTls: req.verifyTls, signal: o.signal, onChunk: o.onChunk })
+      this.keep(o.runId, r.body)
+      const contentType = r.headers.find(([k]) => k.toLowerCase() === 'content-type')?.[1] || ''
+      const res: RunResult = { ...base, ok: r.status < 400, status: r.status, statusText: r.statusText, headers: r.headers, contentType, size: r.body.length, ms: r.ms, truncated: r.partial }
+      if (/^image\//i.test(contentType) && r.body.length < 10 * 1024 * 1024) res.image = `data:${contentType.split(';')[0]};base64,${r.body.toString('base64')}`
+      else if (r.body.subarray(0, 4096).includes(0)) res.binary = true
+      else {
+        const text = decode(r.body, contentType)
+        res.body = text.slice(0, MAX_TEXT)
+        if (text.length > MAX_TEXT) res.truncated = true
+        // GraphQL and JSON-RPC report their errors with a 200.
+        if (res.ok && (req.kind === 'graphql' || req.kind === 'jsonrpc')) {
+          try {
+            const j = JSON.parse(text)
+            const err = req.kind === 'graphql' ? j.errors?.[0]?.message : j.error && `${j.error.code}: ${j.error.message}`
+            if (err) Object.assign(res, { ok: false, error: String(err) })
+          } catch {}
+        }
+        this.capture(req, res, text)
+      }
+      return res
+    } catch (e) {
+      return { ...base, ms: Math.round(performance.now() - t0), error: e.message }
+    }
+  }
+
+  private capture(req: Req, res: RunResult, text: string): void {
+    const want = req.captures.filter((c) => c.on && c.key.trim() && c.value.trim())
+    if (!want.length || !res.ok || !this.store.request(req.id)) return
+    let json: unknown
+    try {
+      json = JSON.parse(text)
+    } catch {
+      return
+    }
+    for (const c of want) {
+      const v = jsonPath(json, c.value)
+      if (v === undefined || v === null) continue
+      this.store.setVar(c.key.trim(), typeof v === 'string' ? v : JSON.stringify(v), undefined, true)
+      ;(res.captured ||= []).push(c.key.trim())
+    }
+  }
+
+  private keep(id: string, body: Buffer): void {
+    this.bodies.set(id, body)
+    let total = 0
+    for (const [k, b] of [...this.bodies].reverse()) if ((total += b.length) > 200 * 1024 * 1024 && k !== id) this.bodies.delete(k)
+  }
+
+  /** A GraphQL server's schema, as SDL. */
+  async graphqlSchema(p: Prepared): Promise<string> {
+    const r = await sendHttp({ method: 'POST', url: p.url, headers: p.headers, body: Buffer.from(JSON.stringify({ query: getIntrospectionQuery() })), timeoutMs: p.req.timeout * 1000, redirects: p.req.redirects, verifyTls: p.req.verifyTls })
+    let j: any
+    try {
+      j = JSON.parse(r.body.toString('utf8'))
+    } catch {
+      throw new Error(t('O servidor respondeu {status} sem JSON', { status: r.status }))
+    }
+    if (!j.data?.__schema) throw new Error(j.errors?.[0]?.message || t('O servidor não devolveu o schema ({status})', { status: r.status }))
+    return printSchema(buildClientSchema(j.data))
+  }
+  grpcMethods(p: Prepared): Promise<GrpcMethod[]> {
+    return describeGrpc(this.grpcSource(p))
+  }
+}
+
+function decode(b: Buffer, contentType: string): string {
+  const charset = /charset="?([\w-]+)/i.exec(contentType)?.[1] || 'utf-8'
+  try {
+    return new TextDecoder(charset).decode(b)
+  } catch {
+    return b.toString('utf8')
+  }
+}

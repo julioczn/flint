@@ -1,0 +1,5 @@
+{
+  // Editors only; the real configs are the referenced ones (npm run typecheck).
+  "files": [],
+  "references": [{ "path": "./tsconfig.node.json" }, { "path": "./tsconfig.app.json" }]
+}
