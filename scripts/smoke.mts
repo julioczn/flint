@@ -50,6 +50,7 @@ const server = http.createServer(async (q, r) => {
   let body = ''
   for await (const c of q) body += c
   r.setHeader('content-type', 'application/json')
+  if (q.url === '/token') return void r.end('{"access_token":"from-smoke"}')
   r.end(JSON.stringify({ method: q.method, auth: q.headers.authorization, body }))
 })
 await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
@@ -104,6 +105,8 @@ await check('HTTP request', call('send', { runId: 'smoke1', request }), (v) => {
   const got = JSON.parse(v.body)
   return v.status === 200 && got.method === 'POST' && got.auth === 'Bearer s3cret' && got.body === '{"a": 1}'
 })
+await check('tests of the response, network settings', `${call('send', { runId: 'smoke2', request: { ...request, auth: { type: 'none' }, checks: [{ of: 'json', key: 'method', op: 'eq', value: 'POST' }] } })}.then(async (r) => [r.checks, await flint.call('network')])`, ([checks, net]) => checks?.[0]?.ok === true && net.proxy === 'system')
+await check('OAuth 2 token', call('send', { runId: 'smoke3', request: { ...request, auth: { type: 'oauth2', grant: 'client', tokenUrl: `${base}/token`, clientId: 'id', clientSecret: '{{tk}}' } } }), (v) => JSON.parse(v.body).auth === 'Bearer from-smoke')
 // gRPC loads its own files at run time: a closed port must give a network error.
 await check('gRPC module', `${call('grpc.methods', { kind: 'grpc', url: 'grpc://127.0.0.1:1' })}.then(() => 'connected?', (e) => String(e.message))`, (v) => v !== 'connected?' && !/Cannot find|ENOENT|not defined|undefined/i.test(v))
 await check('looks for other apps', call('import.apps'), (v) => Array.isArray(v) && v.every((s: { error?: string }) => !s.error))

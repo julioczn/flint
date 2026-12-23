@@ -5,6 +5,24 @@ All notable changes to Flint are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+### Added
+- **OAuth 2**: client credentials, sign-in with the browser (with PKCE) and password. Tokens are kept encrypted and
+  renewed by themselves. Imported from Postman, Insomnia, Bruno and OpenAPI.
+- **Tests without code** on the status, time, headers, body or a JSON value, and **running a collection or folder** in
+  order. Agents can write tests and run collections too, with your approval for what may change data.
+- **Command line** (`flint-cli.mjs`): runs a synced repository or exported folder in CI, with JUnit output.
+- **Cookies**, kept between requests and shown in the new Network window.
+- **Proxy** (the system's by default) and **certificates**: a private authority, and client certificates by server.
+- **Export** a collection to Postman or as a folder of YAML files, and an environment to Postman, without the secrets.
+  Folders of Flint's own can be imported.
+- Copy a request as JavaScript, Python or Go, besides cURL.
+- Filter a JSON response by path.
+
+### Changed
+- Requests now go through the system's proxy when there is one. It can be turned off in Network.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

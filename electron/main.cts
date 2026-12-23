@@ -1,12 +1,17 @@
 // Main process: the window, the workspace, the network and the agents.
 import path from 'node:path'
 import fs from 'node:fs'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, session, shell } from 'electron'
 import { Store } from './lib/store.cts'
 import { History } from './lib/history.cts'
 import { Importer } from './lib/import.cts'
-import { prepare, Runner } from './net/run.cts'
+import { originsOf, prepare, resolveAuth, Runner } from './net/run.cts'
+import type { Prepared } from './net/run.cts'
+import { runSuite } from './net/suite.cts'
+import { exportFolder } from './lib/export.cts'
 import { WsSessions } from './net/ws.cts'
+import { Network } from './net/network.cts'
+import { OAuth } from './net/oauth.cts'
 import { IoSessions } from './net/socketio.cts'
 import { AiHub } from './ai/hub.cts'
 import type { AiSettingsPatch, Decision } from './ai/hub.cts'
@@ -14,8 +19,11 @@ import { McpHost } from './ai/mcp.cts'
 import { Assistant } from './ai/assistant.cts'
 import type { ModelsQuery } from './ai/assistant.cts'
 import { GitHubSync } from './github-sync.cts'
-import { cleanRequest } from '../shared/model.mts'
-import { toCurl } from '../shared/importers.mts'
+import { cleanAuth, cleanRequest, inOrder, publicDoc, Resolver } from '../shared/model.mts'
+import { toCode } from '../shared/codegen.mts'
+import type { CodeLang } from '../shared/codegen.mts'
+import { toPostman, toPostmanEnv } from '../shared/export.mts'
+import { slug } from './lib/files.cts'
 import { FILE_TYPES } from '../shared/import.mts'
 import type { Sent } from '../shared/bridge.mts'
 import { t } from '../shared/i18n.mts'
@@ -62,7 +70,9 @@ function setup(): void {
   const store = new Store(userData, safeStorage)
   const history = new History(userData)
   const importer = new Importer(store)
-  const runner = new Runner(store)
+  const net = new Network(userData, safeStorage, (url) => session.defaultSession.resolveProxy(url))
+  const oauth = new OAuth(net, userData, safeStorage)
+  const runner = new Runner(store, net, oauth)
   const ws = new WsSessions((e) => broadcast('ws', e))
   const io = new IoSessions((e) => broadcast('ws', e))
   const sync = new GitHubSync(userData, store, safeStorage)
@@ -91,6 +101,20 @@ function setup(): void {
     return r.canceled ? [] : r.filePaths
   }
 
+  // What the user sends says which servers may get secrets.
+  const trust = (p: Prepared) => { for (const o of originsOf(p)) store.trust(o) }
+
+  const login = (auth: unknown) => {
+    const r = new Resolver(store.vars())
+    const config = resolveAuth(cleanAuth(auth, 'none'), r)
+    return { config, missing: [...r.missing] }
+  }
+
+  const saveAs = async (name: string): Promise<string | null> => {
+    const r = await dialog.showSaveDialog(win(), { defaultPath: path.join(app.getPath('downloads'), name) })
+    return r.canceled ? null : r.filePath || null
+  }
+
   const handlers: Record<string, (a: any) => unknown> = {
     'workspace': () => store.state(),
     'request.save': (r) => store.saveRequest(r),
@@ -113,7 +137,7 @@ function setup(): void {
     'send': async ({ runId, request }: { runId: string; request: unknown }) => {
       const req = cleanRequest(request)
       const p = prepare(store, req)
-      store.trust(p.origin)
+      trust(p)
       const ac = new AbortController()
       running.set(runId, ac)
       try {
@@ -124,16 +148,30 @@ function setup(): void {
         running.delete(runId)
       }
     },
+    'suite.run': async ({ runId, collection, folder, bail }: { runId: string; collection: string; folder: string; bail: boolean }) => {
+      const ac = new AbortController()
+      running.set(runId, ac)
+      try {
+        // Returned too: the last event may arrive after this answer.
+        return await runSuite(runner, inOrder(store.doc.requests, collection, folder), {
+          source: t('Você'), bail, signal: ac.signal, allow: (p) => { trust(p); return null },
+          onStart: (r) => broadcast('suite', { runId, id: r.id }),
+          onStep: (step, r, result) => { if (result) history.add(r, result); broadcast('suite', { runId, id: r.id, step }) },
+        })
+      } finally {
+        running.delete(runId)
+      }
+    },
     'cancel': (runId: string) => running.get(runId)?.abort(),
-    'ws.connect': (request) => {
+    'ws.connect': async (request) => {
       const p = prepare(store, cleanRequest(request))
-      store.trust(p.origin)
+      trust(p)
       if (p.req.kind === 'socketio') {
         ws.close(p.req.id)
-        io.connect(p.req.id, runner.ioTarget(p))
+        io.connect(p.req.id, await runner.ioTarget(p))
       } else {
         io.close(p.req.id)
-        ws.connect(p.req.id, runner.wsTarget(p))
+        ws.connect(p.req.id, await runner.wsTarget(p))
       }
     },
     'ws.send': (request) => {
@@ -155,10 +193,46 @@ function setup(): void {
       fs.writeFileSync(r.filePath, body)
       return r.filePath
     },
-    'curl': (request) => {
+    // As it would go out now: with the token and the cookies.
+    'code': async ({ request, lang }: { request: unknown; lang: CodeLang }) => {
       const p = prepare(store, cleanRequest(request))
-      if (['grpc', 'ws', 'socketio'].includes(p.req.kind)) throw new Error(t('cURL só serve para requisições HTTP'))
-      return toCurl({ method: p.method, url: p.url, headers: p.headers, body: p.body, fields: p.fields } satisfies Sent)
+      if (['grpc', 'ws', 'socketio'].includes(p.req.kind)) throw new Error(t('Só para requisições HTTP'))
+      if (p.oauth) { trust(p); await runner.ready(p) }
+      const headers = p.req.cookies ? net.withCookies(p.url, p.headers) : p.headers
+      return toCode({ method: p.method, url: p.url, headers, body: p.body, fields: p.fields } satisfies Sent, lang)
+    },
+    'export.postman': async (id: string) => {
+      const doc = publicDoc(store.doc)
+      const c = doc.collections.find((x) => x.id === id)!
+      const { json, skipped } = toPostman(doc, c)
+      const file = await saveAs(`${slug(c.name) || 'collection'}.postman_collection.json`)
+      if (file) fs.writeFileSync(file, JSON.stringify(json, null, 2))
+      return file && { file, skipped }
+    },
+    'export.env': async (id: string) => {
+      const e = publicDoc(store.doc).environments.find((x) => x.id === id)!
+      const file = await saveAs(`${slug(e.name) || 'ambiente'}.postman_environment.json`)
+      if (file) fs.writeFileSync(file, JSON.stringify(toPostmanEnv(e), null, 2))
+      return file
+    },
+    'export.folder': async (id: string) => {
+      const c = store.collection(id)!
+      const dir = await saveAs(slug(c.name) || 'collection')
+      if (dir) exportFolder(dir, store.doc, id)
+      return dir
+    },
+    'network': () => net.settings,
+    'network.save': (s) => net.save(s),
+    'cookies': () => net.cookies(),
+    'cookies.remove': (c) => net.removeCookies(c),
+    'oauth.status': (auth) => oauth.status(login(auth).config),
+    'oauth.forget': (auth) => oauth.forget(login(auth).config),
+    'oauth.cancel': () => oauth.cancel(),
+    'oauth.login': (auth) => {
+      const { config, missing } = login(auth)
+      if (missing.length) throw new Error(t('Variável sem valor: {names}|Variáveis sem valor: {names}', { n: missing.length, names: missing.map((n) => `{{${n}}}`).join(', ') }))
+      if (config.tokenUrl && URL.canParse(config.tokenUrl)) store.trust(new URL(config.tokenUrl).origin)
+      return oauth.login(config, (url) => shell.openExternal(url)).finally(() => win()?.focus())
     },
     'pickFile': async () => (await pick())[0] || null,
     'import.apps': () => importer.apps(app.getPath('appData')),
@@ -217,6 +291,8 @@ function setup(): void {
   applyMcp().catch((e) => console.error('[main] MCP server', e))
   app.on('before-quit', () => {
     history.flush()
+    net.flush()
+    oauth.cancel()
     ws.closeAll()
     io.closeAll()
     mcp.stop().catch(() => {})

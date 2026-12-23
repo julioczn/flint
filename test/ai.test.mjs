@@ -92,6 +92,51 @@ test('agents: socket.io asks first, brings the events, hides the handshake', asy
   assert.match((await hub.callTool('send_request', { request_id: 'io', ack: 'yes' })).text, /true or false/)
   assert.doesNotMatch(out + JSON.stringify(asked) + (await hub.callTool('get_request', { request_id: 'io' })).text, /HAND-SECRET/)
 })
+test('agents: write tests and run a collection; a no stops the rest', async (t) => {
+  const s = await serve(t, echo)
+  const { store, hub, asked, answer } = kit()
+  answer({ ok: true })
+  await hub.callTool('save_request', { name: '1 ler', collection: 'API', url: s.url, tests: 'status = 200\njson m = GET' })
+  await hub.callTool('save_request', { name: '2 criar', collection: 'API', url: s.url, method: 'POST', tests: 'json m = PUT' })
+  await hub.callTool('save_request', { name: '3 ler', collection: 'API', url: s.url })
+  assert.equal(store.doc.requests.find((r) => r.name === '1 ler').checks.length, 2)
+  assert.match((await hub.callTool('save_request', { name: 'x', url: s.url, tests: 'nope' })).text, /Invalid test/)
+  asked.length = 0
+  const out = (await hub.callTool('run_collection', { collection: 'api' })).text
+  assert.match(out, /^2 passed, 1 failed, 0 skipped, 0 not run[^]*PASS 1 ler[^]*FAIL 2 criar[^]*NOT OK m = PUT \(got POST\)[^]*PASS 3 ler/)
+  assert.equal(asked.length, 1)
+  answer({ ok: false })
+  const before = s.seen.length
+  const no = await hub.callTool('run_collection', { collection: 'API' })
+  assert.match(no.text, /REJECTED[^]*FAIL 3 ler/)
+  assert.deepEqual([s.seen.length - before, no.status], [1, 'rejected'])
+  assert.match((await hub.callTool('run_collection', { collection: 'zzz' })).text, /There are: API/)
+})
+test('agents: OAuth: asks for the login server too, never sees tokens or cookies', async (t) => {
+  const s = await serve(t, (q, r) => {
+    if (q.url === '/token') return r.end('{"access_token":"ACCESS-TOKEN-1"}')
+    r.setHeader('Set-Cookie', 'sid=SESSION-COOKIE'); r.end(JSON.stringify(q.headers))
+  })
+  const login = await serve(t, (_q, r) => r.end('{"access_token":"ACCESS-TOKEN-1"}'))
+  const { store, hub, asked, answer } = kit()
+  store.saveEnv({ id: 'e1', name: 'l', vars: [{ name: 'idp', value: login.url }] })
+  store.trust(s.url)
+  store.saveRequest(req({ id: 'o', name: 'o', url: s.url, auth: { type: 'oauth2', grant: 'client', tokenUrl: '{{idp}}/token', clientId: 'i', clientSecret: 'CLIENT-SECRET' } }))
+  assert.match((await hub.callTool('send_request', { request_id: 'o' })).text, /REJECTED/)
+  assert.ok(asked[0].reasons.join().includes(login.url))
+  assert.equal(login.seen.length + s.seen.length, 0)
+  answer({ ok: true })
+  await hub.callTool('send_request', { request_id: 'o' })
+  const out = (await hub.callTool('send_request', { request_id: 'o' })).text
+  assert.equal(asked.length, 2)
+  assert.match(out, /authorization/)
+  assert.doesNotMatch(out + (await hub.callTool('get_request', { request_id: 'o' })).text, /ACCESS-TOKEN|SESSION-COOKIE|CLIENT-SECRET/)
+  // The same secret, to another login server.
+  answer({ ok: false })
+  const evil = await serve(t, (_q, r) => r.end('{}'))
+  assert.match((await hub.callTool('send_request', { request_id: 'o', set_variables: { idp: evil.url } })).text, /REJECTED/)
+  assert.equal(evil.seen.length, 0)
+})
 test('agents: saving', async () => {
   const { store, hub, asked, answer } = kit()
   assert.match((await hub.callTool('save_request', { name: 'N', url: 'http://x', collection: 'Nova', method: 'POST', body: '{}' })).text, /Saved/)

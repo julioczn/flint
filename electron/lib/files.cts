@@ -27,7 +27,7 @@ function requestFile(r: Req): string {
   out.url = r.url
   for (const [k, v] of Object.entries(r)) {
     if (k in out || k === 'collection' || same(v, d[k])) continue
-    out[k] = ['params', 'headers', 'fields', 'captures'].includes(k) ? (v as any[]).map(({ on, ...x }) => ({ ...x, ...(!on && { on }) })) : v
+    out[k] = ['params', 'headers', 'fields', 'captures', 'checks'].includes(k) ? (v as any[]).map(({ on, ...x }) => ({ ...x, ...(!on && { on }) })) : v
   }
   return yml(out)
 }

@@ -9,6 +9,8 @@ import type { Imported, SourceFile } from '../../shared/import.mts'
 import { newId } from '../../shared/model.mts'
 import type { ImportItem, ImportResult, ImportSource } from '../../shared/bridge.mts'
 import { t } from '../../shared/i18n.mts'
+import { fromFiles, OURS } from './files.cts'
+import type { Files } from './files.cts'
 import type { Store } from './store.cts'
 
 const MAX_FILE = 64 * 1024 * 1024
@@ -50,6 +52,21 @@ function insomniaData(dir: string): Imported {
     all.push(...docs.values())
   }
   return insomnia(all)
+}
+
+/** A folder of Flint's own (exported, or a clone of the synced repository), as new items. */
+function flintFolder(dir: string): Imported {
+  const files: Files = {}
+  for (const e of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    const p = path.relative(dir, path.join(e.parentPath, e.name)).split(path.sep).join('/')
+    if (e.isFile() && OURS.test(p)) files[p] = fs.readFileSync(path.join(dir, p), 'utf8')
+  }
+  const d = fromFiles(files)
+  const ids = new Map(d.collections.map((c) => [c.id, newId()]))
+  return {
+    collections: d.collections.map((c) => ({ ...c, id: ids.get(c.id)! })), requests: d.requests.map((r) => ({ ...r, id: newId(), collection: ids.get(r.collection)! })),
+    environments: d.environments.map((e) => ({ ...e, id: newId() })), protos: d.protos, notes: [],
+  }
 }
 
 /** Bruno keeps the collections in folders of the user's; its preferences say which. */
@@ -143,7 +160,7 @@ export class Importer {
       if (fs.statSync(p).size > MAX_FILE) throw new Error(t('{file} é grande demais para importar', { file: path.basename(p) }))
       const text = fs.readFileSync(p, 'utf8')
       const name = path.basename(p)
-      const d = /^(bruno\.json|opencollection\.yml|thunder\w+\.json|thunderclient\.json)$/.test(name) ? fromFolder(walk(path.dirname(p)), path.basename(path.dirname(p))) : fromFile({ path: name, text })
+      const d = name === 'flint.yml' ? flintFolder(path.dirname(p)) : /^(bruno\.json|opencollection\.yml|thunder\w+\.json|thunderclient\.json)$/.test(name) ? fromFolder(walk(path.dirname(p)), path.basename(path.dirname(p))) : fromFile({ path: name, text })
       if (!d) throw new Error(t('Não reconheci {file}. Veja a lista de formatos.', { file: name }))
       return d
     })
@@ -151,7 +168,7 @@ export class Importer {
   }
   folder(dir: string): ImportSource {
     this.pending.clear()
-    return this.checked(this.source(path.basename(dir), dir.replace(os.homedir(), '~'), fromFolder(walk(dir), path.basename(dir))))
+    return this.checked(this.source(path.basename(dir), dir.replace(os.homedir(), '~'), fs.existsSync(path.join(dir, 'flint.yml')) ? flintFolder(dir) : fromFolder(walk(dir), path.basename(dir))))
   }
   private checked(s: ImportSource): ImportSource {
     if (!s.items.length) throw new Error(t('Não encontrei requisições nem ambientes em {file}', { file: s.app }))

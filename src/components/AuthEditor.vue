@@ -2,12 +2,13 @@
 import { cleanAuth } from '../../shared/model.mts'
 import type { Auth, AuthType } from '../../shared/model.mts'
 import { t } from '../lib/store'
+import OAuthFields from './OAuthFields.vue'
 import VarInput from './VarInput.vue'
 
 const props = defineProps<{ auth: Auth; inherited?: Auth }>()
 const emit = defineEmits<{ change: [auth: Auth] }>()
-const LABELS: Record<AuthType, string> = { inherit: t('Da collection'), none: t('Nenhuma'), bearer: 'Bearer token', basic: 'Basic', apikey: 'API key' }
-const types = (['inherit', 'none', 'bearer', 'basic', 'apikey'] as AuthType[]).filter((x) => x !== 'inherit' || props.inherited)
+const LABELS: Record<AuthType, string> = { inherit: t('Da collection'), none: t('Nenhuma'), bearer: 'Bearer token', basic: 'Basic', apikey: 'API key', oauth2: 'OAuth 2' }
+const types = (['inherit', 'none', 'bearer', 'basic', 'apikey', 'oauth2'] as AuthType[]).filter((x) => x !== 'inherit' || props.inherited)
 const set = (p: Partial<Auth>) => emit('change', cleanAuth({ ...props.auth, ...p }, 'none'))
 </script>
 
@@ -29,6 +30,8 @@ const set = (p: Partial<Auth>) => emit('change', cleanAuth({ ...props.auth, ...p
       </select>
     </template>
   </div>
+  <OAuthFields v-if="auth.type === 'oauth2'" :auth="auth" @change="set" />
+  <OAuthFields v-else-if="auth.type === 'inherit' && inherited?.type === 'oauth2'" :auth="inherited" only-status />
 </template>
 
 <style scoped>

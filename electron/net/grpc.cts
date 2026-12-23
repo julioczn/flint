@@ -8,6 +8,7 @@ import * as loader from '@grpc/proto-loader'
 import type { GrpcMethod } from '../../shared/bridge.mts'
 import { isProtoPath } from '../../shared/model.mts'
 import type { Proto } from '../../shared/model.mts'
+import type { Route } from './network.cts'
 import { t } from '../../shared/i18n.mts'
 
 const descriptor = require('protobufjs/ext/descriptor') as { FileDescriptorProto: { decode(b: Uint8Array): FileDescriptor } }
@@ -59,15 +60,29 @@ function withFiles<T>(files: Proto[], fn: (dir: string) => T): T {
 
 const fromFile = (id: string, protos: Proto[]): loader.PackageDefinition => withFiles(protos, (dir) => loader.loadSync(id, { ...OPTS, includeDirs: [dir] }))
 
-const creds = (tls: boolean, verify: boolean) => (tls ? grpc.credentials.createSsl(null, null, null, verify ? undefined : { rejectUnauthorized: false }) : grpc.credentials.createInsecure())
+/** The library takes the proxy from the environment, when the client is made. */
+function connect(to: Target, verify: boolean, route?: Route): grpc.Client {
+  const { cert, key, ca, pfx } = route?.tls || {}
+  if (to.tls && pfx) throw new Error(t('Para gRPC, use o certificado em PEM (certificado e chave)'))
+  const creds = to.tls ? grpc.credentials.createSsl(ca ? Buffer.concat(ca.map((c) => Buffer.from(c.toString() + '\n'))) : null, key || null, cert || null, verify ? undefined : { rejectUnauthorized: false }) : grpc.credentials.createInsecure()
+  const names = ['grpc_proxy', 'https_proxy', 'http_proxy', 'no_grpc_proxy', 'no_proxy']
+  const before = names.map((n) => process.env[n])
+  for (const n of names) delete process.env[n]
+  if (route?.proxy) process.env.grpc_proxy = route.proxy
+  try {
+    return new grpc.Client(to.address, creds)
+  } finally {
+    names.forEach((n, i) => { if (before[i] === undefined) delete process.env[n]; else process.env[n] = before[i] })
+  }
+}
 
 /** Asks the server for its own definitions. */
-async function reflect(to: Target, verify: boolean, meta: grpc.Metadata, timeoutMs: number): Promise<loader.PackageDefinition> {
+async function reflect(to: Target, verify: boolean, meta: grpc.Metadata, timeoutMs: number, route?: Route): Promise<loader.PackageDefinition> {
   let last: any
   for (const pkg of ['grpc.reflection.v1', 'grpc.reflection.v1alpha']) {
     const def = fromFile('reflection.proto', [{ id: 'reflection.proto', text: reflectionProto(pkg) }])
     const method = (def[`${pkg}.ServerReflection`] as grpc.ServiceDefinition).ServerReflectionInfo
-    const client = new grpc.Client(to.address, creds(to.tls, verify))
+    const client = connect(to, verify, route)
     const call = client.makeBidiStreamRequest(method.path, method.requestSerialize, method.responseDeserialize, meta, { deadline: Date.now() + timeoutMs })
     const waiting: { resolve(v: any): void; reject(e: Error): void }[] = []
     let failed: Error | null = null
@@ -118,7 +133,7 @@ async function reflect(to: Target, verify: boolean, meta: grpc.Metadata, timeout
   throw new Error(last?.details || last?.message)
 }
 
-export interface GrpcSource { url: string; proto: string; protos: Proto[]; verifyTls: boolean; metadata: [string, string][]; timeoutMs: number }
+export interface GrpcSource { url: string; proto: string; protos: Proto[]; verifyTls: boolean; metadata: [string, string][]; timeoutMs: number; route?: Route }
 
 const cache = new Map<string, { at: number; def: loader.PackageDefinition }>()
 
@@ -131,7 +146,7 @@ async function definitions(s: GrpcSource, fresh = false): Promise<loader.Package
   const key = `${to.tls}|${to.address}`
   const hit = cache.get(key)
   if (hit && !fresh && Date.now() - hit.at < 5 * 60 * 1000) return hit.def
-  const def = await reflect(to, s.verifyTls, metadata(s.metadata), Math.min(s.timeoutMs, 15000))
+  const def = await reflect(to, s.verifyTls, metadata(s.metadata), Math.min(s.timeoutMs, 15000), s.route)
   cache.set(key, { at: Date.now(), def })
   return def
 }
@@ -234,7 +249,7 @@ export async function sendGrpc(s: GrpcSource & { method: string; message: string
   }
   if (m.requestStream && !Array.isArray(msg)) msg = [msg]
   const to = target(s.url)
-  const client = new grpc.Client(to.address, creds(to.tls, s.verifyTls))
+  const client = connect(to, s.verifyTls, s.route)
   const meta = metadata(s.metadata)
   const opts = { deadline: Date.now() + s.timeoutMs }
   const t0 = performance.now()

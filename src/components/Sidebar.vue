@@ -98,6 +98,14 @@ async function drop(row: Row) {
   if (to.collection !== r.collection || to.folder !== r.folder) await saveRequest(r, to)
 }
 
+async function exportTo(kind: 'postman' | 'folder', id: string) {
+  await flush()
+  const r = await attempt(call<string | { file: string; skipped: number } | null>(`export.${kind}`, id))
+  if (!r) return
+  const { file, skipped } = typeof r === 'string' ? { file: r, skipped: 0 } : r
+  toast(t('Salvo em {file}, sem os segredos', { file }) + (skipped ? '. ' + t('{n} requisição ficou de fora: o Postman não lê esse protocolo em arquivo|{n} requisições ficaram de fora: o Postman não lê esses protocolos em arquivo', { n: skipped }) : ''), 'success', skipped ? 7000 : 4000)
+}
+
 const menu = ref<Menu | null>(null)
 function openMenu(e: MouseEvent, row: Row) {
   let items: MenuEntry[]
@@ -106,13 +114,14 @@ function openMenu(e: MouseEvent, row: Row) {
     items = [
       { label: t('Renomear'), icon: 'edit', hint: t('pasta/nome move'), run: () => edit(r.id, r.name) },
       { label: t('Duplicar'), icon: 'copy', run: () => createRequest({ ...clone(r), id: newId(), name: t('{name} (cópia)', { name: r.name }) }) },
-      !['grpc', 'ws', 'socketio'].includes(r.kind) && { label: t('Copiar como cURL'), icon: 'code', run: async () => { const c = await attempt(call<string>('curl', r)); if (c) copy(c) } },
+      !['grpc', 'ws', 'socketio'].includes(r.kind) && { label: t('Copiar como cURL'), icon: 'code', run: async () => { const c = await attempt(call<string>('code', { request: r, lang: 'curl' })); if (c) copy(c) } },
       { sep: true },
       { label: t('Excluir'), icon: 'trash', danger: true, run: () => deleteRequests([r.id]) },
     ]
   } else if (row.type === 'folder') {
     items = [
       { label: t('Nova requisição aqui'), icon: 'plus', run: () => createRequest({ collection: row.collection, folder: row.path }, { rename: true }) },
+      { label: t('Rodar a pasta…'), icon: 'play', run: () => { store.dialog = { type: 'run', collection: row.collection, folder: row.path } } },
       { label: t('Renomear pasta'), icon: 'edit', run: () => edit(row.key, row.name) },
       { sep: true },
       { label: t('Excluir pasta'), icon: 'trash', danger: true, run: () => deleteRequests(inFolder(row).map((r) => r.id)) },
@@ -121,8 +130,12 @@ function openMenu(e: MouseEvent, row: Row) {
     const c = row.c
     items = [
       { label: t('Nova requisição aqui'), icon: 'plus', run: () => createRequest({ collection: c.id, folder: '' }, { rename: true }) },
+      { label: t('Rodar a collection…'), icon: 'play', run: () => { store.dialog = { type: 'run', collection: c.id, folder: '' } } },
       { label: t('Autenticação da collection'), icon: 'lock', run: () => { store.dialog = { type: 'collection', id: c.id } } },
       { label: t('Renomear'), icon: 'edit', run: () => edit(c.id, c.name) },
+      { sep: true },
+      { label: t('Exportar para o Postman…'), icon: 'export', run: () => exportTo('postman', c.id) },
+      { label: t('Exportar como pasta…'), icon: 'folder', hint: 'YAML', run: () => exportTo('folder', c.id) },
       { sep: true },
       { label: t('Excluir collection'), icon: 'trash', danger: true, run: async () => {
         const n = store.doc.requests.filter((r) => r.collection === c.id).length

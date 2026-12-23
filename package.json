@@ -1,6 +1,6 @@
 {
   "name": "flint",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Simple desktop client for HTTP, GraphQL, JSON-RPC, gRPC, WebSocket and Socket.IO, with an AI assistant, an MCP server and GitHub sync.",
   "main": "out/electron/main.cjs",
   "scripts": {
@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.node.json --noEmit && vue-tsc -p tsconfig.app.json && tsc -p tsconfig.tools.json",
     "test": "tsc -p tsconfig.node.json && node --test --test-timeout=30000 test/*.test.mjs",
     "start": "npm run build && electron .",
+    "build:cli": "tsc -p tsconfig.node.json && node scripts/build-cli.mts",
     "dist:mac": "npm run build && electron-builder --mac dmg zip --arm64 --x64",
     "dist:linux": "npm run build && electron-builder --linux AppImage deb rpm pacman --x64",
     "dist:win": "npm run build && electron-builder --win nsis zip --x64"
@@ -196,6 +197,7 @@
     "graphql": "^17.1.0",
     "protobufjs": "^8.8.1",
     "socket.io-client": "^4.8.4",
+    "tough-cookie": "^6.1.1",
     "ws": "^8.23.4",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"

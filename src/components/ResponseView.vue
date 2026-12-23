@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { formatJson } from '../../shared/model.mts'
+import { query } from '../../shared/query.mts'
 import { ask } from '../lib/ai'
 import { attempt, call, copy, mod, store, t, toast, wsOf } from '../lib/store'
 import CodeEditor from './CodeEditor.vue'
@@ -21,7 +22,31 @@ const lang = computed<Lang>(() => {
   if (/json/i.test(x.contentType) || (/^\s*[{[]/.test(x.body) && !/html|xml|event-stream/i.test(x.contentType))) return 'json'
   return /xml|html/i.test(x.contentType) ? 'xml' : 'text'
 })
-const body = computed(() => (res.value ? (lang.value === 'json' && !raw.value && !res.value.truncated ? formatJson(res.value.body) : res.value.body) : ''))
+// --- filter: each request keeps its own ---
+const filters = reactive<Record<string, string>>({})
+const filter = computed({ get: () => filters[r.value.id] || '', set: (v) => { filters[r.value.id] = v } })
+const canFilter = computed(() => !!res.value?.body && lang.value === 'json' && !res.value.truncated)
+// Numbers that don't fit in a double stay as they came.
+const exact = (_k: string, v: unknown, c?: { source: string }) => (typeof v === 'number' && c && !Number.isSafeInteger(v) && String(v) !== c.source ? (JSON as any).rawJSON(c.source) : v)
+const parsed = computed(() => { try { return { v: JSON.parse(res.value!.body, exact as any) } } catch { return null } })
+const found = computed<{ text?: string; error?: string } | null>(() => {
+  if (!filter.value.trim() || !canFilter.value || !parsed.value) return null
+  try {
+    const v = query(parsed.value.v, filter.value)
+    return { text: v === undefined || (Array.isArray(v) && !v.length) ? '' : JSON.stringify(v, null, 2) }
+  } catch (e) {
+    return { error: e.message }
+  }
+})
+const checks = computed(() => res.value?.checks || [])
+const tabs = computed(() => [
+  { id: 'body', label: t('Corpo') }, { id: 'headers', label: 'Headers', note: String(res.value!.headers.length + (res.value!.trailers?.length || 0)) },
+  ...(checks.value.length ? [{ id: 'checks', label: t('Testes'), note: `${checks.value.filter((c) => c.ok).length}/${checks.value.length}` }] : []),
+])
+const shown = computed(() => (tabs.value.some((x) => x.id === tab.value) ? tab.value : 'body'))
+
+const body = computed(() => found.value?.text ?? plain.value)
+const plain = computed(() => (res.value ? (lang.value === 'json' && !raw.value && !res.value.truncated ? formatJson(res.value.body) : res.value.body) : ''))
 // Built here: braces inside a template expression would end it.
 const missing = computed(() => (res.value?.missing || []).map((n) => '{' + '{' + n + '}' + '}').join(', '))
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`)
@@ -96,13 +121,20 @@ const hour = (at: number) => new Date(at).toLocaleTimeString('pt-BR')
       <div v-if="res.missing" class="err soft"><Icon name="info" :size="14" />{{ t('Foi no corpo sem valor: {names}', { names: missing }) }}</div>
       <div v-if="res.truncated && !/event-stream/.test(res.contentType)" class="err soft"><Icon name="info" :size="14" />{{ t('Resposta grande: aqui está só o começo. Salve num arquivo para ver tudo.') }}</div>
 
-      <Tabs v-if="res.headers.length" v-model="tab" :label="t('Partes da resposta')" :tabs="[{ id: 'body', label: t('Corpo') }, { id: 'headers', label: 'Headers', note: String(res.headers.length + (res.trailers?.length || 0)) }]" />
-      <div v-if="tab === 'headers' && res.headers.length" class="heads">
+      <div v-if="res.headers.length || checks.length" class="parts">
+        <Tabs :model-value="shown" :label="t('Partes da resposta')" :tabs="tabs" @update:model-value="tab = $event" />
+        <div v-if="canFilter && shown === 'body'" class="filter" :class="{ on: filter, bad: found?.error }"><Icon name="filter" :size="12" /><input v-model="filter" :placeholder="t('Filtrar: items[*].id')" :title="found?.error || t('Exemplos: data.id · items[0] · items[*].name · ..email · items[?(@.price > 10)]')" :aria-label="t('Filtrar o JSON')" spellcheck="false" @keydown.esc="filter = ''" /></div>
+      </div>
+      <div v-if="shown === 'checks'" class="tests">
+        <div v-for="(c, i) in checks" :key="i" :class="{ no: !c.ok }"><Icon :name="c.ok ? 'check' : 'close'" :size="13" /><span>{{ c.label }}</span><span v-if="!c.ok" class="got">{{ t('veio {got}', { got: c.got }) }}</span></div>
+      </div>
+      <div v-else-if="shown === 'headers' && res.headers.length" class="heads">
         <div v-for="([k, v], i) in [...res.headers, ...(res.trailers || [])]" :key="i"><span>{{ k }}</span><span>{{ v }}</span></div>
       </div>
 
       <div v-else-if="res.image" class="img"><img :src="res.image" alt="" /></div>
       <div v-else-if="res.binary" class="empty"><Icon name="file" :size="26" />{{ t('Conteúdo binário ({type})', { type: res.contentType || '?' }) }}<button class="btn" @click="save">{{ t('Salvar num arquivo') }}</button></div>
+      <div v-else-if="found?.error || found?.text === ''" class="empty">{{ found.error || t('Nada encontrado') }}</div>
       <div v-else-if="res.body" class="body"><CodeEditor :key="res.runId" :model-value="body" :lang="lang" read-only :wrap="wrap" /></div>
       <div v-else-if="res.status !== null" class="empty">{{ t('Resposta sem corpo') }}</div>
     </template>
@@ -126,6 +158,19 @@ const hour = (at: number) => new Date(at).toLocaleTimeString('pt-BR')
 .err span { flex: 1; min-width: 0; word-break: break-word; }
 .err .icon, .err .btn { flex: none; }
 .err.soft { border-left-color: var(--fg-4); color: var(--fg-2); font-size: 12px; }
+
+.parts { display: flex; flex: none; border-bottom: 1px solid var(--line); }
+.parts :deep(.tabs) { flex: none; height: 35px; border: 0; }
+.filter { display: flex; flex: 1; align-items: center; gap: 7px; min-width: 0; margin-left: 6px; padding: 0 12px; border-left: 1px solid var(--line); color: var(--fg-4); }
+.filter input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--fg); font: 12px var(--mono); }
+.filter input::placeholder { color: var(--fg-4); }
+.filter.on, .filter:focus-within { color: var(--fg-2); }
+.filter.bad input { text-decoration: underline wavy var(--fg-3); }
+.tests { flex: 1; min-height: 0; overflow: auto; padding: 6px 0; user-select: text; }
+.tests div { display: flex; align-items: baseline; gap: 10px; padding: 5px 14px; color: var(--fg-2); font: 12px var(--mono); }
+.tests .icon { flex: none; align-self: center; }
+.tests .no { color: var(--fg); font-weight: 700; }
+.tests .got { min-width: 0; color: var(--fg-3); font-weight: 400; word-break: break-word; }
 .heads { flex: 1; min-height: 0; overflow: auto; padding: 8px 14px; font: 11.5px/1.7 var(--mono); user-select: text; }
 .heads div { display: flex; gap: 12px; }
 .heads span:first-child { flex: none; width: 190px; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; }

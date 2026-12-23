@@ -3,11 +3,14 @@ import { computed, reactive, ref, watch } from 'vue'
 import { formatJson, KINDS, METHODS } from '../../shared/model.mts'
 import type { BodyType, Kind, KV } from '../../shared/model.mts'
 import type { GrpcMethod } from '../../shared/bridge.mts'
+import { LANGS } from '../../shared/codegen.mts'
+import type { CodeLang } from '../../shared/codegen.mts'
 import { fromCurl, isCurl, splitUrl } from '../../shared/importers.mts'
 import { attempt, call, cancel, copy, inheritedAuth, mod, send, store, t, toast, wsOf, wsToggle } from '../lib/store'
 import Icon from './Icon.vue'
 import Tabs from './Tabs.vue'
 import type { TabItem } from './Tabs.vue'
+import ChecksTable from './ChecksTable.vue'
 import KvTable from './KvTable.vue'
 import AuthEditor from './AuthEditor.vue'
 import CodeEditor from './CodeEditor.vue'
@@ -100,8 +103,10 @@ async function onProto(v: string) {
   if (v === '+') return addProto()
   r.value.proto = v
 }
-async function curl() {
-  const c = await attempt(call<string>('curl', r.value))
+const lang = ref((localStorage.getItem('code') || 'curl') as CodeLang)
+watch(lang, (v) => localStorage.setItem('code', v))
+async function code() {
+  const c = await attempt(call<string>('code', { request: r.value, lang: lang.value }))
   if (c) copy(c)
 }
 
@@ -109,10 +114,10 @@ async function curl() {
 const HANDSHAKE = '{ "token": "{{token}}" }'
 const DOT = '•'
 const live = computed(() => r.value.kind === 'ws' || r.value.kind === 'socketio')
-const optionsChanged = computed(() => (r.value.kind === 'socketio' && !!r.value.socketPath) || r.value.timeout !== 30 || !r.value.redirects || !r.value.verifyTls)
+const optionsChanged = computed(() => (r.value.kind === 'socketio' && !!r.value.socketPath) || r.value.timeout !== 30 || !r.value.redirects || !r.value.verifyTls || !r.value.cookies)
 const tabs = computed<TabItem[]>(() => {
   const { kind } = r.value
-  const params = { id: 'params', label: t('Parâmetros'), note: count(r.value.params) }
+  const params = { id: 'params', label: 'Params', note: count(r.value.params) }
   const main: TabItem[] =
     kind === 'http' ? [params, { id: 'body', label: t('Corpo'), note: r.value.bodyType === 'none' ? '' : DOT }]
     : kind === 'graphql' ? [{ id: 'body', label: 'Query' }, { id: 'variables', label: t('Variáveis'), note: r.value.variables.trim() ? DOT : '' }]
@@ -121,11 +126,11 @@ const tabs = computed<TabItem[]>(() => {
     ...main,
     ...(kind === 'socketio' ? [{ id: 'handshake', label: 'Handshake', note: r.value.handshake.trim() ? DOT : '' }] : []),
     { id: 'headers', label: kind === 'grpc' ? 'Metadata' : 'Headers', note: count(r.value.headers) },
-    { id: 'auth', label: t('Autenticação'), note: (r.value.auth.type === 'inherit' ? inheritedAuth.value : r.value.auth).type === 'none' ? '' : DOT },
+    { id: 'auth', label: 'Auth', note: (r.value.auth.type === 'inherit' ? inheritedAuth.value : r.value.auth).type === 'none' ? '' : DOT },
     ...(kind === 'http' || kind === 'grpc' ? [] : [params]),
-    ...(live.value ? [] : [{ id: 'captures', label: t('Capturar'), note: count(r.value.captures) }]),
+    ...(live.value ? [] : [{ id: 'captures', label: t('Capturar'), note: count(r.value.captures) }, { id: 'checks', label: t('Testes'), note: String(r.value.checks.filter((c) => c.on).length || '') }]),
     { id: 'description', label: t('Descrição'), note: r.value.description.trim() ? DOT : '' },
-    { id: 'options', label: t('Opções'), note: optionsChanged.value ? DOT : '' },
+    { id: 'options', label: t('Opções'), icon: 'settings', note: optionsChanged.value ? DOT : '' },
   ]
 })
 const picked = reactive<Record<string, string>>({})
@@ -243,13 +248,22 @@ watch(() => r.value.id, () => { picked[r.value.id] ||= tab.value }, { immediate:
         <KvTable :rows="r.captures" :key-label="t('Variável, ex.: token')" :value-label="t('Caminho no JSON, ex.: data.token')" />
         <div class="hint">{{ t('Depois de cada envio com sucesso, o valor vai para a variável no ambiente ativo.') }}</div>
       </template>
+      <template v-else-if="tab === 'checks'">
+        <ChecksTable :rows="r.checks" />
+        <div class="hint">{{ t('Conferidos a cada envio. Para rodar todos em sequência, use "Rodar" no menu da collection.') }}</div>
+      </template>
       <textarea v-else-if="tab === 'description'" v-model="r.description" class="input desc" :placeholder="t('Para que serve, o que espera, o que devolve…')" :aria-label="t('Descrição')" />
       <div v-else class="opts">
         <label class="check">{{ t('Tempo limite') }} <input v-model.number="r.timeout" class="input num" type="number" min="1" max="600" /> s</label>
         <label v-if="r.kind === 'socketio'" class="check">{{ t('Caminho no servidor') }} <input v-model="r.socketPath" class="input path" placeholder="/socket.io" spellcheck="false" /></label>
         <label v-if="http" class="check"><input v-model="r.redirects" type="checkbox" /> {{ t('Seguir redirecionamentos') }}</label>
         <label class="check"><input v-model="r.verifyTls" type="checkbox" /> {{ t('Verificar TLS') }}</label>
-        <button v-if="http" class="btn sm" @click="curl"><Icon name="copy" :size="12" /> {{ t('Copiar como cURL') }}</button>
+        <label v-if="r.kind !== 'grpc'" class="check"><input v-model="r.cookies" type="checkbox" /> {{ http ? t('Enviar e guardar cookies') : t('Enviar cookies') }}</label>
+        <div v-if="http" class="check">{{ t('Copiar como') }}
+          <select v-model="lang" class="input lang" :aria-label="t('Linguagem')"><option v-for="l in LANGS" :key="l.id" :value="l.id">{{ l.label }}</option></select>
+          <button class="btn sm" @click="code"><Icon name="copy" :size="12" /> {{ t('Copiar') }}</button>
+        </div>
+        <button class="btn ghost sm" @click="store.dialog = { type: 'network' }"><Icon name="globe" :size="12" /> {{ t('Cookies, proxy e certificados…') }}</button>
       </div>
     </div>
   </div>
@@ -276,6 +290,8 @@ watch(() => r.value.id, () => { picked[r.value.id] ||= tab.value }, { immediate:
 .hint { color: var(--fg-4); font-size: 12px; }
 .opts { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 4px 0; }
 .pane > .desc { flex: 1; min-height: 90px; padding: 10px 12px; line-height: 1.6; resize: none; }
+
+.lang { width: 170px; height: 26px; }
 .path { width: 200px; height: 26px; }
 .num { width: 64px; height: 26px; }
 </style>

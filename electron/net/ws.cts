@@ -1,15 +1,17 @@
 // WebSocket connections opened from the window (one per request), and the
 // short-lived ones an agent uses.
 import WebSocket from 'ws'
+import type { Agent } from 'node:http'
+import type { TlsFiles } from './network.cts'
 import type { WsEvent } from '../../shared/bridge.mts'
 
-export interface WsTarget { url: string; headers: [string, string][]; verifyTls: boolean; timeoutMs: number }
+export interface WsTarget { url: string; headers: [string, string][]; verifyTls: boolean; timeoutMs: number; agent?: Agent; tls?: TlsFiles }
 
 function connect(to: WsTarget): WebSocket {
   // The subprotocol is not a plain header for the handshake.
   const proto = to.headers.filter(([k]) => k.toLowerCase() === 'sec-websocket-protocol').flatMap(([, v]) => v.split(',').map((x) => x.trim()))
   const headers = Object.fromEntries(to.headers.filter(([k]) => k.toLowerCase() !== 'sec-websocket-protocol'))
-  return new WebSocket(to.url, proto, { headers, rejectUnauthorized: to.verifyTls, handshakeTimeout: to.timeoutMs, maxPayload: 32 * 1024 * 1024 })
+  return new WebSocket(to.url, proto, { headers, agent: to.agent, ...to.tls, rejectUnauthorized: to.verifyTls, handshakeTimeout: to.timeoutMs, maxPayload: 32 * 1024 * 1024 })
 }
 
 const text = (d: WebSocket.RawData, binary: boolean): string => {

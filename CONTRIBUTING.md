@@ -24,6 +24,8 @@ If Electron's binary is missing after the install, run `node node_modules/electr
 
 - `shared/`: model, variables, secrets and importers, used by both sides.
 - `electron/net/`: one file per protocol, and `run.cts`, which turns a saved request into a call.
+- `electron/net/network.cts`, `oauth.cts` and `suite.cts`: proxy, certificates and cookies; tokens; running a collection.
+- `electron/cli.cts`: the command line, bundled into one file by `npm run build:cli`.
 - `electron/ai/`: agent tools, approvals and secret masking (`hub.cts`), the MCP server and the assistant.
 - `electron/github-sync.cts` and `electron/lib/files.cts`: sync, YAML files and three-way merge.
 - `src/`: the Vue 3 interface. It is sandboxed: no Node.js, only `window.flint` from `electron/preload.cts`.

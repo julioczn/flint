@@ -3,7 +3,7 @@
 // folders hand down (auth, headers, variables) goes to each request, since here
 // a folder is only a path.
 import { parse as parseYaml } from 'yaml'
-import { cleanDoc, isProtoPath, kv, newId, newRequest, SECRET_NAME } from './model.mts'
+import { AUTH_TEXTS, cleanDoc, isProtoPath, kv, newId, newRequest, SECRET_NAME } from './model.mts'
 import type { Auth, Collection, Environment, KV, Proto, Req, Variable } from './model.mts'
 import { splitUrl } from './importers.mts'
 import { scriptCaptures } from './scripts.mts'
@@ -44,7 +44,7 @@ const fixVars = (s: string): string =>
 function mapText(r: Partial<Req>, f: (s: string) => string): void {
   for (const k of ['url', 'body', 'query', 'variables', 'rpcMethod', 'handshake', 'socketPath'] as const) if (r[k]) r[k] = f(r[k]!)
   for (const k of ['params', 'headers', 'fields'] as const) for (const x of r[k] || []) { x.key = f(x.key); x.value = f(x.value) }
-  if (r.auth) for (const k of ['token', 'user', 'password', 'key', 'value'] as const) if (r.auth[k]) r.auth[k] = f(r.auth[k]!)
+  if (r.auth) for (const k of AUTH_TEXTS) if (r.auth[k]) r.auth[k] = f(r.auth[k]!)
 }
 const variable = (name: unknown, value: unknown, secret = false): Variable => ({ name: str(name), value: str(value), ...((secret || SECRET_NAME.test(str(name))) && { secret: true }) })
 const over = (base: Variable[], top: Variable[]): Variable[] => [...new Map([...base, ...top].filter((v) => v.name).map((v) => [v.name, v])).values()]
@@ -166,7 +166,27 @@ function auth(type: unknown, a: any): Pick<Node, 'auth' | 'authLost'> {
   if (k === 'bearer') return { auth: { type: 'bearer', token: str(typeof a === 'object' ? a?.token : a) } }
   if (k === 'basic') return { auth: { type: 'basic', user: str(a?.username), password: str(a?.password) } }
   if (k === 'apikey') return { auth: { type: 'apikey', key: str(a?.key), value: str(a?.value), in: /query/i.test(str(a?.in ?? a?.addTo ?? a?.placement ?? a?.location)) ? 'query' : 'header' } }
+  if (k === 'oauth2') return oauth2(a) || { auth: { type: 'none' }, authLost: 'OAuth 2' }
   return { auth: { type: 'none' }, authLost: str(type) }
+}
+/** Each app names the same fields its own way. */
+function oauth2(a: any): Pick<Node, 'auth'> | null {
+  const v: Record<string, string> = {}
+  for (const [k, x] of Object.entries({ ...a, ...a?.grantTypeInfo })) if (typeof x === 'string') v[k.toLowerCase().replace(/[^a-z0-9]/g, '')] = x
+  const kind = (v.granttype || '').toLowerCase().replace(/[^a-z]/g, '')
+  const grant = /^clientcredentials/.test(kind) ? 'client' : /^authorizationcode/.test(kind) || (!kind && (v.authurl || v.authorizationurl)) ? 'code' : /^password/.test(kind) ? 'password' : null
+  if (!grant) return null
+  const place = v.clientauthentication || v.credentialsplacement || v.credentials || ''
+  const back = v.redirecturl || v.redirecturi || v.callbackurl || ''
+  return {
+    auth: {
+      type: 'oauth2', grant, tokenUrl: v.accesstokenurl || v.tokenendpoint || v.tokenurl || '', authUrl: v.authurl || v.authorizationurl || v.authendpoint || '',
+      clientId: v.clientid || '', clientSecret: v.clientsecret || '', clientIn: a?.credentialsInBody === true || /body/i.test(place) ? 'body' : 'header',
+      scope: v.scope || v.scopes || '', audience: v.audience || '', user: v.username || '', password: v.password || '',
+      // Another app's page can't bring the answer here.
+      ...(/^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(back) && { redirect: back }),
+    },
+  }
 }
 
 // --- Postman -----------------------------------------------------------------------------
@@ -612,10 +632,17 @@ function openapi(d: any): Imported {
     const name = Object.keys(sec[0])[0]
     if (!name) return { auth: { type: 'none' } }
     const s = ref(schemes[name])
-    const v = (n: string) => { if (!vars.some((x) => x.name === n)) vars.push(variable(n, '', n !== 'user')); return `{{${n}}}` }
+    const v = (n: string) => { if (!vars.some((x) => x.name === n)) vars.push(variable(n, '', n !== 'user' && n !== 'clientId')); return `{{${n}}}` }
     if (s.type === 'basic' || (s.type === 'http' && /basic/i.test(s.scheme))) return { auth: { type: 'basic', user: v('user'), password: v('password') } }
     if (s.type === 'apiKey' && s.in !== 'cookie') return { auth: { type: 'apikey', key: str(s.name), value: v(varName(name)), in: s.in === 'query' ? 'query' : 'header' } }
-    // OAuth and OpenID end in a bearer token too.
+    const flows = s.type === 'oauth2' ? s.flows || { [str(s.flow)]: s } : {}
+    const flow = flows.clientCredentials || flows.application
+    const web = flows.authorizationCode || flows.accessCode
+    if (flow || web) {
+      const scope = arr(sec[0][name]).join(' ')
+      return { auth: { type: 'oauth2', grant: web ? 'code' : 'client', tokenUrl: str((web || flow).tokenUrl), authUrl: str(web?.authorizationUrl), clientId: v('clientId'), clientSecret: v('clientSecret'), scope } }
+    }
+    // The other kinds of OAuth, and OpenID, end in a bearer token too.
     return { auth: { type: 'bearer', token: v('token') } }
   }
   const root = authOf(d.security)

@@ -5,6 +5,7 @@ import https from 'node:https'
 import zlib from 'node:zlib'
 import type { Readable } from 'node:stream'
 import { SECRET_NAME } from '../../shared/model.mts'
+import type { Network, Route } from './network.cts'
 import { t } from '../../shared/i18n.mts'
 
 export interface HttpRequest {
@@ -16,6 +17,9 @@ export interface HttpRequest {
   redirects: boolean
   verifyTls: boolean
   signal?: AbortSignal
+  /** Proxy, certificates and, when asked, cookies. */
+  net?: Network
+  cookies?: boolean
   onChunk?: (text: string) => void
 }
 export interface HttpResponse {
@@ -42,7 +46,7 @@ function decoded(res: http.IncomingMessage): Readable {
   return res.pipe(z)
 }
 
-function once(r: HttpRequest, url: URL, signal: AbortSignal, onHeaders: (res: http.IncomingMessage) => void): Promise<{ res: http.IncomingMessage; body: Buffer; partial: boolean }> {
+function once(r: HttpRequest, url: URL, signal: AbortSignal, route: Route | null, onHeaders: (res: http.IncomingMessage) => void): Promise<{ res: http.IncomingMessage; body: Buffer; partial: boolean }> {
   return new Promise((resolve, reject) => {
     // Once an event stream is open: ends it with what arrived.
     let keep: (() => void) | null = null
@@ -58,7 +62,7 @@ function once(r: HttpRequest, url: URL, signal: AbortSignal, onHeaders: (res: ht
     if (!has('accept-encoding')) headers['Accept-Encoding'] = 'gzip, deflate, br'
     if (r.body && !has('content-length')) headers['Content-Length'] = String(r.body.length)
     const lib = url.protocol === 'https:' ? https : http
-    const req = lib.request(url, { method: r.method, headers, signal, agent: false, ...(url.protocol === 'https:' && { rejectUnauthorized: r.verifyTls }) }, (res) => {
+    const req = lib.request(url, { method: r.method, headers, signal, agent: route?.agent ?? false, ...route?.tls, ...(url.protocol === 'https:' && { rejectUnauthorized: r.verifyTls }) }, (res) => {
       onHeaders(res)
       const sse = /^text\/event-stream/i.test(String(res.headers['content-type'] || ''))
       const chunks: Buffer[] = []
@@ -99,7 +103,10 @@ export async function sendHttp(r: HttpRequest): Promise<HttpResponse> {
   try {
     for (let hop = 0; ; hop++) {
       if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(t('Endereço não suportado: {url}', { url: url.protocol }))
-      const { res, body, partial } = await once(cur, url, signal, (h) => {
+      const route = r.net ? await r.net.route(url.href) : null
+      const jar = r.cookies ? r.net : undefined
+      const { res, body, partial } = await once(jar ? { ...cur, headers: jar.withCookies(url.href, cur.headers) } : cur, url, signal, route, (h) => {
+        jar?.keepCookies(url.href, h.headers['set-cookie'])
         if (/^text\/event-stream/i.test(String(h.headers['content-type'] || ''))) clearTimeout(timer)
       })
       const status = res.statusCode!
@@ -131,6 +138,7 @@ function explain(e: any, url: URL, timedOut: boolean, r: HttpRequest): string {
   if (r.signal?.aborted) return t('Cancelado')
   if (timedOut) return t('Sem resposta em {s} s', { s: r.timeoutMs / 1000 })
   const code = e.code || e.errors?.[0]?.code
+  if (/^ERR_PROXY/.test(String(code))) return t('O proxy recusou a conexão: {why}', { why: e.message })
   if (code === 'ECONNREFUSED') return t('Conexão recusada em {host} (o servidor está rodando?)', { host: url.host })
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return t('Não achei o endereço {host}', { host: url.hostname })
   if (code === 'ECONNRESET') return t('O servidor fechou a conexão')

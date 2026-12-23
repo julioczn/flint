@@ -3,13 +3,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { buildClientSchema, getIntrospectionQuery, printSchema } from 'graphql'
-import { effectiveAuth, jsonPath, kv, Resolver } from '../../shared/model.mts'
-import type { KV, Req, Variable } from '../../shared/model.mts'
+import { AUTH_TEXTS, effectiveAuth, jsonPath, kv, Resolver } from '../../shared/model.mts'
+import type { Auth, KV, Req, Variable } from '../../shared/model.mts'
 import type { GrpcMethod, RunResult, Sent } from '../../shared/bridge.mts'
+import { runChecks } from '../../shared/checks.mts'
 import { t } from '../../shared/i18n.mts'
 import type { Store } from '../lib/store.cts'
 import { sendHttp } from './http.cts'
 import { describeGrpc, sendGrpc, target } from './grpc.cts'
+import { Network } from './network.cts'
+import { OAuth } from './oauth.cts'
+import type { OAuthConfig } from './oauth.cts'
 import type { WsTarget } from './ws.cts'
 import type { IoMessage, IoTarget } from './socketio.cts'
 
@@ -23,6 +27,8 @@ export interface Prepared {
   headers: [string, string][]
   /** Body text (GraphQL and JSON-RPC envelopes included). */
   body: string
+  /** Its token is only asked for when sending: see Runner.ready. */
+  oauth?: OAuthConfig
   /** Socket.IO */
   handshake?: string
   fields?: KV[]
@@ -31,11 +37,18 @@ export interface Prepared {
   secrets: string[]
 }
 
+/** An auth with its variables filled in. */
+export function resolveAuth(auth: Auth, r: Resolver): Auth {
+  const out = { ...auth }
+  for (const k of AUTH_TEXTS) if (out[k]) out[k] = r.text(out[k]).trim()
+  return out
+}
+
 const LOCAL = /^(localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.)/i
 const MAX_TEXT = 5 * 1024 * 1024
 const CONTENT_TYPE: Partial<Record<Req['bodyType'], string>> = { json: 'application/json', xml: 'application/xml', text: 'text/plain; charset=utf-8', form: 'application/x-www-form-urlencoded' }
 
-export function prepare(store: Store, req: Req, overrides: Variable[] = []): Prepared {
+export function prepare(store: Pick<Store, 'vars' | 'collection'>, req: Req, overrides: Variable[] = []): Prepared {
   const vars = [...store.vars(), ...overrides]
   const head = new Resolver(vars)
   const inBody = new Resolver(vars)
@@ -54,6 +67,7 @@ export function prepare(store: Store, req: Req, overrides: Variable[] = []): Pre
     if (auth.in === 'query') params.push(kv(head.text(auth.key), head.text(auth.value || '')))
     else headers.push([head.text(auth.key), head.text(auth.value || '')])
   }
+  const oauth = auth.type === 'oauth2' && !has('authorization') ? resolveAuth(auth, head) : undefined
   const handshake = req.kind === 'socketio' ? head.text(req.handshake) : undefined
   if (head.missing.size) throw new Error(t('Variável sem valor: {names}|Variáveis sem valor: {names}', { n: head.missing.size, names: [...head.missing].map((n) => `{{${n}}}`).join(', ') }))
 
@@ -106,7 +120,7 @@ export function prepare(store: Store, req: Req, overrides: Variable[] = []): Pre
     method = req.kind === 'grpc' || req.kind === 'socketio' ? inBody.text(req.rpcMethod) : ''
     body = inBody.text(req.body)
   }
-  return { req, method, url, origin, headers, body, ...(handshake && { handshake }), ...(fields && { fields }), missing: [...inBody.missing], secrets: [...new Set([...head.usedSecrets(), ...inBody.usedSecrets()])] }
+  return { req, method, url, origin, headers, body, ...(oauth && { oauth }), ...(handshake && { handshake }), ...(fields && { fields }), missing: [...inBody.missing], secrets: [...new Set([...head.usedSecrets(), ...inBody.usedSecrets()])] }
 }
 
 function multipart(fields: KV[]): { type: string; body: Buffer } {
@@ -128,26 +142,47 @@ function multipart(fields: KV[]): { type: string; body: Buffer } {
   return { type: `multipart/form-data; boundary=${boundary}`, body: Buffer.concat(parts) }
 }
 
-export interface RunOptions { runId: string; source: string; signal?: AbortSignal; onChunk?: (text: string) => void }
+export interface RunOptions { runId: string; source: string; signal?: AbortSignal; onChunk?: (text: string) => void; /** Over the environment's. */ vars?: Variable[] }
+
+/** Where its secrets would go: the server and, with OAuth, the one that gives the token. */
+export function originsOf(p: Prepared): string[] {
+  const login = p.oauth?.tokenUrl
+  return [p.origin, ...(login && URL.canParse(login) ? [new URL(login).origin] : [])]
+}
+
+/** What sending needs from the workspace (the command line has no Store). */
+export type Workspace = Pick<Store, 'doc' | 'vars' | 'collection' | 'request' | 'setVar'>
 
 export class Runner {
-  declare store: Store
+  declare store: Workspace
   /** Whole bodies of the latest runs, to save to a file. */
   declare bodies: Map<string, Buffer>
-  constructor(store: Store) {
+  declare net: Network
+  declare oauth: OAuth
+  constructor(store: Workspace, net = new Network(), oauth = new OAuth(net)) {
     this.store = store
+    this.net = net
+    this.oauth = oauth
     this.bodies = new Map()
   }
 
-  grpcSource(p: Prepared) {
-    return { url: p.url, proto: p.req.proto, protos: this.store.doc.protos, verifyTls: p.req.verifyTls, metadata: p.headers, timeoutMs: p.req.timeout * 1000 }
+  /** The last step before the wire: the OAuth token. */
+  async ready(p: Prepared, signal?: AbortSignal): Promise<Prepared> {
+    if (p.oauth) p.headers.push(['Authorization', `Bearer ${await this.oauth.token(p.oauth, signal)}`])
+    delete p.oauth
+    return p
   }
-  wsTarget(p: Prepared): WsTarget {
-    return { url: p.url, headers: p.headers, verifyTls: p.req.verifyTls, timeoutMs: p.req.timeout * 1000 }
+  async grpcSource(p: Prepared) {
+    await this.ready(p)
+    return { route: await this.net.route(p.origin), url: p.url, proto: p.req.proto, protos: this.store.doc.protos, verifyTls: p.req.verifyTls, metadata: p.headers, timeoutMs: p.req.timeout * 1000 }
+  }
+  async wsTarget(p: Prepared): Promise<WsTarget> {
+    await this.ready(p)
+    return { ...(await this.net.route(p.url)), url: p.url, headers: p.req.cookies ? this.net.withCookies(p.url, p.headers) : p.headers, verifyTls: p.req.verifyTls, timeoutMs: p.req.timeout * 1000 }
   }
 
-  ioTarget(p: Prepared): IoTarget {
-    return { ...this.wsTarget(p), path: p.req.socketPath, handshake: p.handshake || '' }
+  async ioTarget(p: Prepared): Promise<IoTarget> {
+    return { ...(await this.wsTarget(p)), path: p.req.socketPath, handshake: p.handshake || '' }
   }
   ioMessage(p: Prepared): IoMessage {
     return { event: p.method, args: p.body, ack: p.req.ack }
@@ -159,13 +194,14 @@ export class Runner {
     const base: RunResult = { runId: o.runId, requestId: req.id, kind: req.kind, at: Date.now(), source: o.source, ok: false, status: null, statusText: '', headers: [], body: '', contentType: '', size: 0, ms: 0, sent, ...(p.missing.length && { missing: p.missing }) }
     const t0 = performance.now()
     try {
+      await this.ready(p, o.signal)
       if (req.kind === 'ws' || req.kind === 'socketio') throw new Error(req.kind)
       if (req.kind === 'grpc') {
-        const r = await sendGrpc({ ...this.grpcSource(p), method: p.method, message: p.body, signal: o.signal, onChunk: o.onChunk })
+        const r = await sendGrpc({ ...(await this.grpcSource(p)), method: p.method, message: p.body, signal: o.signal, onChunk: o.onChunk })
         const text = r.body
         this.keep(o.runId, Buffer.from(text))
         const res: RunResult = { ...base, ok: r.status === 0, status: r.status, statusText: r.statusText, headers: r.headers, trailers: r.trailers, body: text.slice(0, MAX_TEXT), truncated: text.length > MAX_TEXT, contentType: 'application/json', size: Buffer.byteLength(text), ms: r.ms, ...(r.details && { error: r.details }) }
-        this.capture(req, res, text)
+        this.after(req, res, text, o)
         return res
       }
       let headers = p.headers
@@ -175,12 +211,13 @@ export class Runner {
         headers = [...headers.filter(([k]) => k.toLowerCase() !== 'content-type'), ['Content-Type', m.type]]
         body = m.body
       }
-      const r = await sendHttp({ method: p.method, url: p.url, headers, body, timeoutMs: req.timeout * 1000, redirects: req.redirects, verifyTls: req.verifyTls, signal: o.signal, onChunk: o.onChunk })
+      const r = await sendHttp({ method: p.method, url: p.url, headers, body, timeoutMs: req.timeout * 1000, redirects: req.redirects, verifyTls: req.verifyTls, net: this.net, cookies: req.cookies, signal: o.signal, onChunk: o.onChunk })
       this.keep(o.runId, r.body)
       const contentType = r.headers.find(([k]) => k.toLowerCase() === 'content-type')?.[1] || ''
       const res: RunResult = { ...base, ok: r.status < 400, status: r.status, statusText: r.statusText, headers: r.headers, contentType, size: r.body.length, ms: r.ms, truncated: r.partial }
       if (/^image\//i.test(contentType) && r.body.length < 10 * 1024 * 1024) res.image = `data:${contentType.split(';')[0]};base64,${r.body.toString('base64')}`
       else if (r.body.subarray(0, 4096).includes(0)) res.binary = true
+      if (res.image || res.binary) this.after(req, res, '', o)
       else {
         const text = decode(r.body, contentType)
         res.body = text.slice(0, MAX_TEXT)
@@ -193,14 +230,23 @@ export class Runner {
             if (err) Object.assign(res, { ok: false, error: String(err) })
           } catch {}
         }
-        this.capture(req, res, text)
+        this.after(req, res, text, o)
       }
       return res
     } catch (e) {
-      return { ...base, ms: Math.round(performance.now() - t0), error: e.message }
+      const res: RunResult = { ...base, ms: Math.round(performance.now() - t0), error: e.message }
+      if (!o.signal?.aborted) this.after(req, res, '', o)
+      return res
     }
   }
 
+  private after(req: Req, res: RunResult, text: string, o: RunOptions): void {
+    if (req.checks.some((c) => c.on)) {
+      const r = new Resolver([...this.store.vars(), ...(o.vars || [])])
+      res.checks = runChecks(req.checks, { status: res.status, ms: res.ms, headers: [...res.headers, ...(res.trailers || [])], body: text }, (s) => r.text(s))
+    }
+    this.capture(req, res, text)
+  }
   private capture(req: Req, res: RunResult, text: string): void {
     const want = req.captures.filter((c) => c.on && c.key.trim() && c.value.trim())
     if (!want.length || !res.ok || !this.store.request(req.id)) return
@@ -226,7 +272,8 @@ export class Runner {
 
   /** A GraphQL server's schema, as SDL. */
   async graphqlSchema(p: Prepared): Promise<string> {
-    const r = await sendHttp({ method: 'POST', url: p.url, headers: p.headers, body: Buffer.from(JSON.stringify({ query: getIntrospectionQuery() })), timeoutMs: p.req.timeout * 1000, redirects: p.req.redirects, verifyTls: p.req.verifyTls })
+    await this.ready(p)
+    const r = await sendHttp({ net: this.net, cookies: p.req.cookies, method: 'POST', url: p.url, headers: p.headers, body: Buffer.from(JSON.stringify({ query: getIntrospectionQuery() })), timeoutMs: p.req.timeout * 1000, redirects: p.req.redirects, verifyTls: p.req.verifyTls })
     let j: any
     try {
       j = JSON.parse(r.body.toString('utf8'))
@@ -236,8 +283,8 @@ export class Runner {
     if (!j.data?.__schema) throw new Error(j.errors?.[0]?.message || t('O servidor não devolveu o schema ({status})', { status: r.status }))
     return printSchema(buildClientSchema(j.data))
   }
-  grpcMethods(p: Prepared): Promise<GrpcMethod[]> {
-    return describeGrpc(this.grpcSource(p))
+  async grpcMethods(p: Prepared): Promise<GrpcMethod[]> {
+    return describeGrpc(await this.grpcSource(p))
   }
 }
 

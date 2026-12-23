@@ -3,9 +3,14 @@
 
 export type Kind = 'http' | 'graphql' | 'jsonrpc' | 'grpc' | 'ws' | 'socketio'
 export interface KV { key: string; value: string; on: boolean; /** multipart: value is a local file path */ file?: boolean }
-export type AuthType = 'inherit' | 'none' | 'bearer' | 'basic' | 'apikey'
-export interface Auth { type: AuthType; token?: string; user?: string; password?: string; key?: string; value?: string; in?: 'header' | 'query' }
+export type AuthType = 'inherit' | 'none' | 'bearer' | 'basic' | 'apikey' | 'oauth2'
+export interface Auth { type: AuthType; token?: string; user?: string; password?: string; key?: string; value?: string; in?: 'header' | 'query'
+  /** OAuth 2: client credentials, authorization code (browser) or password. */
+  grant?: 'client' | 'code' | 'password'; tokenUrl?: string; authUrl?: string; clientId?: string; clientSecret?: string; clientIn?: 'header' | 'body'; scope?: string; audience?: string; redirect?: string }
 export type BodyType = 'none' | 'json' | 'text' | 'xml' | 'form' | 'multipart'
+
+/** A test on the response. key: path in the JSON, or header name. */
+export interface Check { on: boolean; of: 'status' | 'time' | 'json' | 'header' | 'body'; key: string; op: 'eq' | 'ne' | 'lt' | 'gt' | 'has' | 'exists'; value: string }
 
 export interface Req {
   id: string
@@ -38,11 +43,14 @@ export interface Req {
   ack: boolean
   /** variable name ← path in the JSON response ("data.token") */
   captures: KV[]
+  checks: Check[]
   /** Notes for whoever uses the request. */
   description: string
   timeout: number
   redirects: boolean
   verifyTls: boolean
+  /** Sends and keeps cookies. */
+  cookies: boolean
 }
 
 export interface Collection { id: string; name: string; auth: Auth }
@@ -70,8 +78,8 @@ export function newRequest(patch: Partial<Req> = {}): Req {
   return {
     id: newId(), name: '', collection: '', folder: '', kind: 'http', method: 'GET', url: '',
     params: [], headers: [], auth: { type: 'inherit' }, bodyType: 'none', body: '', fields: [],
-    query: '', variables: '', rpcMethod: '', proto: '', handshake: '', socketPath: '', ack: false, captures: [], description: '',
-    timeout: 30, redirects: true, verifyTls: true,
+    query: '', variables: '', rpcMethod: '', proto: '', handshake: '', socketPath: '', ack: false, captures: [], checks: [], description: '',
+    timeout: 30, redirects: true, verifyTls: true, cookies: true,
     ...patch,
   }
 }
@@ -82,12 +90,26 @@ const list = (v: unknown): KV[] =>
 const oneOf = <T extends string>(v: unknown, all: readonly T[], or: T): T => (all.includes(v as T) ? (v as T) : or)
 
 export function cleanAuth(v: any, or: AuthType): Auth {
-  const type = oneOf<AuthType>(v?.type, ['inherit', 'none', 'bearer', 'basic', 'apikey'], or)
+  const type = oneOf<AuthType>(v?.type, ['inherit', 'none', 'bearer', 'basic', 'apikey', 'oauth2'], or)
   if (type === 'bearer') return { type, token: str(v.token) }
   if (type === 'basic') return { type, user: str(v.user), password: str(v.password) }
   if (type === 'apikey') return { type, key: str(v.key), value: str(v.value), in: v.in === 'query' ? 'query' : 'header' }
+  if (type === 'oauth2') {
+    const grant = oneOf(v.grant, ['client', 'code', 'password'] as const, 'client')
+    return {
+      type, grant, tokenUrl: str(v.tokenUrl), clientId: str(v.clientId), clientSecret: str(v.clientSecret), clientIn: v.clientIn === 'body' ? 'body' : 'header', scope: str(v.scope), audience: str(v.audience),
+      ...(grant === 'code' && { authUrl: str(v.authUrl), redirect: str(v.redirect) }), ...(grant === 'password' && { user: str(v.user), password: str(v.password) }),
+    }
+  }
   return { type }
 }
+/** The texts of an auth, which may have {{variables}}. */
+export const AUTH_TEXTS = ['token', 'user', 'password', 'key', 'value', 'tokenUrl', 'authUrl', 'clientId', 'clientSecret', 'scope', 'audience', 'redirect'] as const
+
+const checks = (v: unknown): Check[] =>
+  (Array.isArray(v) ? v : []).filter((x) => x && typeof x === 'object').map((x) => ({
+    on: x.on !== false, of: oneOf(x.of, ['status', 'time', 'json', 'header', 'body'] as const, 'status'), key: str(x.key), op: oneOf(x.op, ['eq', 'ne', 'lt', 'gt', 'has', 'exists'] as const, 'eq'), value: str(x.value),
+  }))
 
 /** Anything (a file from the repository, an agent's input) → a well-formed request. */
 export function cleanRequest(v: any): Req {
@@ -101,9 +123,9 @@ export function cleanRequest(v: any): Req {
     params: list(v?.params), headers: list(v?.headers), auth: cleanAuth(v?.auth, 'inherit'),
     bodyType: oneOf(v?.bodyType, ['none', 'json', 'text', 'xml', 'form', 'multipart'], 'none'),
     body: str(v?.body), fields: list(v?.fields), query: str(v?.query), variables: str(v?.variables),
-    rpcMethod: str(v?.rpcMethod), proto: str(v?.proto), handshake: str(v?.handshake), socketPath: str(v?.socketPath), ack: v?.ack === true, captures: list(v?.captures), description: str(v?.description),
+    rpcMethod: str(v?.rpcMethod), proto: str(v?.proto), handshake: str(v?.handshake), socketPath: str(v?.socketPath), ack: v?.ack === true, captures: list(v?.captures), checks: checks(v?.checks), description: str(v?.description),
     timeout: timeout > 0 ? Math.min(600, timeout) : d.timeout,
-    redirects: v?.redirects !== false, verifyTls: v?.verifyTls !== false,
+    redirects: v?.redirects !== false, verifyTls: v?.verifyTls !== false, cookies: v?.cookies !== false,
   }
 }
 
@@ -160,6 +182,18 @@ export class Resolver {
   }
 }
 
+const byName = (a: string, b: string) => a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' })
+/** A collection's requests, or a folder's, from top to bottom as the sidebar shows them. */
+export function inOrder(all: Req[], collection: string, folder = ''): Req[] {
+  const mine = all.filter((r) => r.collection === collection)
+  const walk = (path: string): Req[] => {
+    const under = path ? path + '/' : ''
+    const subs = [...new Set(mine.filter((r) => r.folder.startsWith(under) && r.folder !== path).map((r) => r.folder.slice(under.length).split('/')[0]))].sort(byName)
+    return [...subs.flatMap((s) => walk(under + s)), ...mine.filter((r) => r.folder === path).sort((a, b) => byName(a.name, b.name))]
+  }
+  return walk(folder)
+}
+
 /** The auth that applies: the request's own, or its collection's. */
 export function effectiveAuth(r: Req, c?: Collection | null): Auth {
   return r.auth.type === 'inherit' ? (c?.auth.type === 'inherit' ? { type: 'none' } : c?.auth || { type: 'none' }) : r.auth
@@ -195,6 +229,7 @@ function places(d: Doc): Place[] {
   const out: Place[] = []
   const auth = (id: string, a: Auth) => {
     if (a.type === 'bearer') out.push([`${id}/auth.token`, a, 'token', literal])
+    if (a.type === 'oauth2') out.push([`${id}/auth.clientSecret`, a, 'clientSecret', literal], [`${id}/auth.password`, a, 'password', literal])
     if (a.type === 'basic') out.push([`${id}/auth.password`, a, 'password', literal])
     if (a.type === 'apikey') out.push([`${id}/auth.value`, a, 'value', literal])
   }

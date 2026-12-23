@@ -78,6 +78,9 @@ jobs:
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a node scripts/smoke.mts ${{ matrix.app }} --no-sandbox
+      - name: Command line, in one file
+        if: runner.os == 'Linux'
+        run: npm run build:cli && node release/flint-cli.mjs --help
       - uses: actions/upload-artifact@v7
         with:
           name: packages-${{ runner.os }}
@@ -90,6 +93,7 @@ jobs:
             release/*.deb
             release/*.rpm
             release/*.pacman
+            release/flint-cli.mjs
           if-no-files-found: error
 
   linux-distros:

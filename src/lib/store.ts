@@ -14,7 +14,7 @@ export const isMac = bridge.platform === 'darwin'
 export const mod = isMac ? '⌘' : 'Ctrl+'
 
 interface Toast { id: number; text: string; kind: 'info' | 'success' | 'error'; action?: { label: string; run: () => void } }
-export type Dialog = null | { type: 'env'; focus?: string } | { type: 'github' } | { type: 'import' } | { type: 'collection'; id: string } | { type: 'shortcuts' }
+export type Dialog = null | { type: 'env'; focus?: string } | { type: 'github' } | { type: 'import' } | { type: 'network'; tab?: string } | { type: 'run'; collection: string; folder: string } | { type: 'collection'; id: string } | { type: 'shortcuts' }
 
 export const store = reactive({
   doc: emptyDoc() as Doc,

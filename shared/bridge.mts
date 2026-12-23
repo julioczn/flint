@@ -1,5 +1,6 @@
 // What crosses between the window and the main process.
 import type { Doc, Kind, KV } from './model.mts'
+import type { CheckResult } from './checks.mts'
 
 export interface Sent { method: string; url: string; headers: [string, string][]; body?: string; fields?: KV[] }
 
@@ -11,6 +12,8 @@ export interface RunResult {
   /** "Você", "Assistente", "MCP · Claude Code" */
   source: string
   ok: boolean
+  /** The request's tests. */
+  checks?: CheckResult[]
   /** HTTP status, or gRPC status code. */
   status: number | null
   statusText: string
@@ -44,6 +47,14 @@ export interface ImportResult { requests: number; environments: number; first: s
 export interface GrpcMethod { path: string; type: 'unary' | 'server' | 'client' | 'bidi'; template: string }
 
 export interface WsEvent { id: string; type: 'open' | 'in' | 'out' | 'close' | 'error' | 'ack' | 'retry'; text: string; /** Socket.IO event name */ event?: string; at: number }
+
+export interface SuiteStep { id: string; state: 'ok' | 'failed' | 'skipped'; status: number | null; statusText: string; ms: number; checks: CheckResult[]; error?: string }
+
+export interface CertificateFor { host: string; cert: string; key: string; pfx: string; passphrase: string }
+/** Paths are of files on this computer. */
+export interface NetworkSettings { proxy: 'system' | 'manual' | 'none'; url: string; bypass: string; ca: string; certs: CertificateFor[] }
+export interface CookieInfo { domain: string; path: string; name: string; value: string; expires: string | null }
+export interface OAuthStatus { has: boolean; expires: number | null; /** Gets another by itself. */ renews: boolean }
 
 export interface WorkspaceState { doc: Doc; activeEnv: string | null }
 

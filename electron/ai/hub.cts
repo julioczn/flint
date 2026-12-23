@@ -13,7 +13,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parse } from 'graphql'
-import { cleanRequest, clone, emptyDoc, jsonSecrets, kv, newId, publicDoc, secretsOf } from '../../shared/model.mts'
+import { parseChecks } from '../../shared/checks.mts'
+import { cleanRequest, clone, emptyDoc, inOrder, jsonSecrets, kv, newId, publicDoc, secretsOf } from '../../shared/model.mts'
 import type { Req, Variable } from '../../shared/model.mts'
 import type { RunResult } from '../../shared/bridge.mts'
 import { t } from '../../shared/i18n.mts'
@@ -21,9 +22,10 @@ import type { Store } from '../lib/store.cts'
 import type { History } from '../lib/history.cts'
 import { decrypt, encrypt } from '../lib/secret.cts'
 import type { Safe } from '../lib/secret.cts'
-import { prepare } from '../net/run.cts'
+import { originsOf, prepare } from '../net/run.cts'
 import type { Prepared, Runner } from '../net/run.cts'
 import { wsExchange } from '../net/ws.cts'
+import { runSuite } from '../net/suite.cts'
 import { ioExchange } from '../net/socketio.cts'
 
 const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000
@@ -84,6 +86,7 @@ const REQUEST_FIELDS: Record<string, ToolProperty> = {
   socket_path: { type: 'string', description: 'Socket.IO: where the server listens (default /socket.io). The path in the URL is the namespace.' },
   ack: { type: 'boolean', description: 'Socket.IO: ask the server to acknowledge the event' },
   description: { type: 'string', description: 'What the request is for, for people and agents (saved with it)' },
+  tests: { type: 'string', description: 'Tests of the response, one per line: "status = 200", "json data.id exists", "json items[0].name = Ana", "header content-type contains json", "body contains ok", "time < 500". Operators: = != < > contains exists' },
   proto: { type: 'string', description: 'gRPC: a .proto file of the workspace, by path. If omitted, server reflection is used.' },
 }
 
@@ -129,6 +132,14 @@ const TOOLS: ToolDef[] = [
         folder: { type: 'string', description: 'Folder inside the collection, e.g. "auth/admin"' },
         ...REQUEST_FIELDS,
       },
+    },
+  },
+  {
+    name: 'run_collection', title: 'Run collection', readOnly: false,
+    description: 'Sends the saved requests of a collection (or of one folder) one after the other, as the sidebar shows them, and reports which passed their tests. Values captured by one are available to the next. The user approves each request that may change data.',
+    schema: {
+      type: 'object', additionalProperties: false, required: ['collection'],
+      properties: { collection: { type: 'string', description: 'Collection name' }, folder: { type: 'string', description: 'Only this folder, e.g. "auth/admin"' }, stop_on_failure: { type: 'boolean', description: 'Stop at the first failure (default false)' } },
     },
   },
   {
@@ -309,6 +320,7 @@ export class AiHub extends EventEmitter {
     const doc = this.store.doc
     for (const v of Object.values(secretsOf(doc))) values.add(v.replace(/^(Bearer|Basic|Token)\s+/i, ''))
     for (const r of doc.requests) for (const v of jsonSecrets(r.handshake)) values.add(v)
+    for (const v of [...this.runner.oauth.values(), ...this.runner.net.cookies().map((c) => c.value).filter((x) => x.length >= 8)]) values.add(v)
     // Basic credentials travel as base64(user:password).
     for (const [r, c] of [...doc.requests.map((x) => [x.auth, x.collection] as const), ...doc.collections.map((x) => [x.auth, ''] as const)]) {
       if (r.type !== 'basic' || !r.password) continue
@@ -342,7 +354,7 @@ export class AiHub extends EventEmitter {
     if (!tool) return { text: `Unknown tool: ${name}`, isError: true, status: 'error' }
     const invalid = validate(tool, input)
     if (invalid) return { text: `Invalid input for ${name}: ${invalid}`, isError: true, status: 'error' }
-    const entry = this.log({ source: ctx.source || t('Agente'), tool: name, target: this.mask(input.url || input.name || input.request_id || '') || null, status: 'running' })
+    const entry = this.log({ source: ctx.source || t('Agente'), tool: name, target: this.mask(input.url || input.name || input.request_id || input.collection || '') || null, status: 'running' })
     const t0 = Date.now()
     try {
       const out = await (this as unknown as Record<string, ToolMethod>)[`tool_${name}`](input, ctx, entry)
@@ -372,6 +384,7 @@ export class AiHub extends EventEmitter {
     for (const [from, to] of [['method', 'method'], ['url', 'url'], ['query', 'query'], ['variables', 'variables'], ['rpc_method', 'rpcMethod'], ['proto', 'proto'], ['description', 'description'], ['handshake', 'handshake'], ['socket_path', 'socketPath'], ['name', 'name'], ['folder', 'folder']]) if (typeof i[from] === 'string') r[to] = i[from]
     for (const k of ['params', 'headers']) if (i[k]) r[k] = Object.entries(i[k] as Record<string, string>).map(([a, b]) => kv(a, b))
     if (typeof i.ack === 'boolean') r.ack = i.ack
+    if (typeof i.tests === 'string') r.checks = parseChecks(i.tests)
     if (typeof i.body === 'string') {
       r.body = i.body
       if ((r.kind || 'http') === 'http') r.bodyType = !i.body ? 'none' : /^\s*[{[]/.test(i.body) ? 'json' : base && !['none', 'form', 'multipart'].includes(base.bodyType) ? base.bodyType : 'text'
@@ -390,7 +403,8 @@ export class AiHub extends EventEmitter {
     if (r.kind === 'socketio') change = t('um evento Socket.IO pode alterar dados no servidor')
     if (p.fields?.some((f) => f.file)) change = t('envia um arquivo deste computador')
     const own = secretsOf({ ...emptyDoc(), requests: [r], collections: this.store.doc.collections.filter((c) => c.id === r.collection) })
-    const secret = (p.secrets.length || Object.keys(own).length) && !this.store.trusted.has(p.origin) ? t('leva um segredo para {origin}, um servidor que você ainda não usou', { origin: p.origin }) : null
+    const strange = originsOf(p).find((o) => !this.store.trusted.has(o))
+    const secret = (p.secrets.length || Object.keys(own).length || p.oauth) && strange ? t('leva um segredo para {origin}, um servidor que você ainda não usou', { origin: strange }) : null
     return { change, secret }
   }
 
@@ -413,7 +427,7 @@ export class AiHub extends EventEmitter {
       return `The user REJECTED sending this in Flint${d.reason ? ` (${d.reason})` : ''}. Nothing was sent. Do not try again without asking the user.`
     }
     if (d.remember && change && !file) this.allowed.add(key)
-    if (secret) this.store.trust(p.origin)
+    if (secret) for (const o of originsOf(p)) this.store.trust(o)
     this.updateLog(entry, { status: 'approved' })
     return null
   }
@@ -462,11 +476,11 @@ export class AiHub extends EventEmitter {
     const no = await this.clear(p, ctx, entry)
     if (no) return no
     if (req.kind === 'ws') {
-      const got = await wsExchange(this.runner.wsTarget(p), p.body, 4000)
+      const got = await wsExchange(await this.runner.wsTarget(p), p.body, 4000)
       return got.length ? `${got.length} message(s) received:\n${got.join('\n')}` : 'Sent. No message came back in 4 seconds.'
     }
     if (req.kind === 'socketio') {
-      const got = await ioExchange(this.runner.ioTarget(p), this.runner.ioMessage(p), 4000)
+      const got = await ioExchange(await this.runner.ioTarget(p), this.runner.ioMessage(p), 4000)
       return got.length ? `${got.length} event(s) received:\n${got.join('\n')}` : 'Connected. No event came back in 4 seconds.'
     }
     const r = await this.runner.run(p, { runId: crypto.randomUUID(), source: ctx.source || t('Agente'), signal: ctx.signal })
@@ -474,6 +488,36 @@ export class AiHub extends EventEmitter {
     if (r.status === null) this.updateLog(entry, { status: 'error', detail: r.error && this.mask(r.error) })
     else this.updateLog(entry, { detail: `${r.status} ${r.statusText}` })
     return formatResult(r)
+  }
+
+  async tool_run_collection(i: ToolInput, ctx: ToolContext, entry: ActivityEntry): Promise<string> {
+    const { collections, requests } = this.store.doc
+    const c = collections.find((x) => x.name.toLowerCase() === i.collection.trim().toLowerCase())
+    if (!c) throw new Error(`Collection "${i.collection}" not found. There are: ${collections.map((x) => x.name).join(', ')}`)
+    const list = inOrder(requests, c.id, (i.folder || '').replace(/^\/+|\/+$/g, ''))
+    if (!list.length) throw new Error('No requests there. Call list_workspace.')
+    let refused = false
+    const lines: string[] = []
+    const steps = await runSuite(this.runner, list, {
+      source: ctx.source || t('Agente'), bail: i.stop_on_failure === true, signal: ctx.signal,
+      // Once the user says no, the rest doesn't go either.
+      allow: async (p) => {
+        if (refused) return 'Not sent: the user rejected an earlier request.'
+        const no = await this.clear(p, ctx, entry)
+        refused = !!no
+        return no
+      },
+      onStep: (s, r, result) => {
+        if (result) this.history.add(r, result)
+        lines.push(`${s.state === 'ok' ? 'PASS' : s.state === 'failed' ? 'FAIL' : 'SKIP'} ${r.folder ? r.folder + '/' : ''}${r.name} · ${s.status ?? 'no response'} · ${s.ms} ms`)
+        if (s.error) lines.push(`  ${s.error}`)
+        for (const x of s.checks) lines.push(`  ${x.ok ? 'ok' : 'NOT OK'} ${x.label}${x.ok ? '' : ` (got ${x.got})`}`)
+      },
+    })
+    const n = (state: string) => steps.filter((s) => s.state === state).length
+    const sum = `${n('ok')} passed, ${n('failed')} failed, ${n('skipped')} skipped, ${list.length - steps.length} not run`
+    if (!refused) this.updateLog(entry, { status: 'ok', detail: sum })
+    return `${sum}\n\n${lines.join('\n')}`
   }
 
   async tool_save_request(i: ToolInput, ctx: ToolContext, entry: ActivityEntry): Promise<string> {
@@ -556,6 +600,7 @@ function formatResult(r: RunResult): string {
   const body = r.image ? `(image, ${r.size} bytes)` : r.binary ? `(binary, ${r.size} bytes)` : r.body
   return [
     `${r.status} ${r.statusText} · ${r.ms} ms · ${r.size} bytes${r.error ? `\nError: ${r.error}` : ''}${r.captured ? `\nSaved from the response: ${r.captured.join(', ')}` : ''}${r.missing ? `\nVariables without a value in the body: ${r.missing.join(', ')}` : ''}`,
+    r.checks && `Tests:\n${r.checks.map((c) => `${c.ok ? 'ok' : 'NOT OK'} ${c.label}${c.ok ? '' : ` (got ${c.got})`}`).join('\n')}`,
     heads, body,
     ...(r.trailers?.length ? [`Trailers:\n${r.trailers.map(([k, v]) => `${k}: ${v}`).join('\n')}`] : []),
   ].filter(Boolean).join('\n\n')

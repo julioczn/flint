@@ -81,9 +81,16 @@ If Electron's binary is missing after the install, run `node node_modules/electr
 - **gRPC** from server reflection or `.proto` files, all streaming modes, with an example message filled in.
 - **Socket.IO** (servers 3 and 4): events with acks, namespaces, handshake auth and automatic reconnection.
 - **Environments**: `{{variables}}` in any field, and values captured from a response (`data.token`).
+- **Auth**: bearer, basic, API key and **OAuth 2** (client credentials, sign-in with the browser and PKCE, password),
+  with tokens renewed by themselves.
+- **Tests without code**: status, time, header, body or a JSON value. Run a whole collection or folder in order.
+- **Cookies**, **proxy** (the system's or your own) and **certificates**: a private authority, or a client certificate
+  per server.
+- **Filter** a JSON response (`items[?(@.price > 10)].name`), and copy a request as cURL, JavaScript, Python or Go.
 - **Import** what Insomnia, Bruno, Yaak and Thunder Client keep on your computer (found automatically), your Postman
   account, or files: Postman, Insomnia, Bruno, Yaak, Hoppscotch, Thunder Client, OpenAPI/Swagger, HAR and `.http`.
   Paste a cURL command in the URL field. Scripts and tests are not imported.
+- **Export** a collection to Postman or as a folder of YAML files, without the secrets.
 
 ## GitHub sync
 
@@ -94,6 +101,19 @@ if the same field changed in both, you keep the two versions.
 **Secrets are not uploaded**: variables marked as secret, and credentials typed in auth, headers, parameters or form
 fields whose name looks like a credential. They stay encrypted on your computer. Text in a raw body or URL goes as it is,
 so use `{{variables}}` there.
+
+## Command line
+
+`flint-cli.mjs`, attached to each release, runs a synced repository or an exported folder and checks the tests. It needs
+only Node.js 22+.
+
+```sh
+node flint-cli.mjs run ./my-api --env production --junit results.xml
+```
+
+It exits with 1 if anything fails. Secrets aren't in the files: pass each as `--var name=value` or in a
+`FLINT_VAR_<NAME>` environment variable. WebSocket and Socket.IO requests are skipped, and OAuth sign-in with the browser
+isn't available there. See `--help` for the other options.
 
 ## AI agents
 

@@ -48,7 +48,7 @@ function connect(to: IoTarget, reconnection: boolean): Socket {
   if (!auth || typeof auth !== 'object' || Array.isArray(auth)) throw new Error(t('O handshake precisa ser um objeto JSON'))
   const manager = new Manager(u.origin, {
     path: path ? `/${path.replace(/^\/+/, '')}` : '/socket.io', query, extraHeaders: Object.fromEntries(to.headers),
-    rejectUnauthorized: to.verifyTls, timeout: to.timeoutMs, reconnection, autoConnect: false, forceNew: true,
+    ...(to.agent && { agent: to.agent as unknown as string }), ...(to.tls as object), rejectUnauthorized: to.verifyTls, timeout: to.timeoutMs, reconnection, autoConnect: false, forceNew: true,
   })
   return manager.socket(nsp, { auth: auth as Record<string, unknown> })
 }

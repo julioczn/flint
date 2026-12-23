@@ -2,7 +2,7 @@
 import { nextTick, ref, watch } from 'vue'
 import { clone, SECRET_NAME } from '../../shared/model.mts'
 import type { Environment, Variable } from '../../shared/model.mts'
-import { attempt, call, store, t } from '../lib/store'
+import { attempt, call, store, t, toast } from '../lib/store'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
@@ -61,6 +61,11 @@ function set(i: number, patch: Partial<Variable>) {
     Object.assign(vars[i], patch)
   } else if (patch.name || patch.value) vars.push({ name: '', value: '', ...patch, ...(SECRET_NAME.test(patch.name || '') && { secret: true }) })
 }
+async function exportEnv() {
+  await flush()
+  const file = await attempt(call<string | null>('export.env', id.value))
+  if (file) toast(t('Salvo em {file}, sem os segredos', { file }), 'success')
+}
 async function close() {
   await flush()
   store.dialog = null
@@ -82,6 +87,7 @@ async function close() {
           <button v-if="env.id !== store.activeEnv" class="btn" @click="call('env.activate', env.id)">{{ t('Usar este') }}</button>
           <span v-else class="tbadge strong">{{ t('ativo') }}</span>
           <button class="btn ghost icon" :title="t('Duplicar')" @click="add(env)"><Icon name="copy" :size="13" /></button>
+          <button class="btn ghost icon" :title="t('Exportar para o Postman, sem os segredos')" @click="exportEnv"><Icon name="export" :size="13" /></button>
           <button class="btn ghost icon" :title="t('Excluir')" @click="remove"><Icon name="trash" :size="13" /></button>
         </div>
         <div class="vars">

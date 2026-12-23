@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Bridge } from '../shared/bridge.mts'
 
+// One per kind of event the window follows.
+ipcRenderer.setMaxListeners(50)
+
 const bridge: Bridge = {
   // Errors cross as { error }: Electron's own prefix ("Error invoking remote method…") never shows.
   async call(name, args) {

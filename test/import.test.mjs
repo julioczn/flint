@@ -209,6 +209,20 @@ test('har and .http', () => {
   const d = file('@host = http://x\n\n### Listar\nGET {{host}}/a\n  ?b=1\n  &c=2\nAccept: text/plain\n\n###\n# @name criar\nPOST {{host}}/a HTTP/1.1\nContent-Type: application/json\n\n{"a": 1}\n', 'api.http')
   assert.deepEqual([d.requests.map((r) => r.name), on(byName(d, 'Listar').params), byName(d, 'criar').body, vars(d)], [['Listar', 'criar'], ['b=1', 'c=2'], '{"a": 1}', { host: 'http://x' }])
 })
+test('oauth 2, as each app writes it', () => {
+  const want = { type: 'oauth2', grant: 'client', tokenUrl: 'http://t', clientId: 'i', clientSecret: 's', clientIn: 'body', scope: 'a', audience: '' }
+  const pm = (o) => file({ info: { name: 'x' }, item: [{ name: 'r', request: { url: 'http://x', auth: { type: 'oauth2', oauth2: Object.entries(o).map(([key, value]) => ({ key, value })) } } }] })
+  assert.deepEqual(byName(pm({ grant_type: 'client_credentials', accessTokenUrl: 'http://t', clientId: 'i', clientSecret: 's', scope: 'a', client_authentication: 'body' }), 'r').auth, want)
+  const web = byName(pm({ grant_type: 'authorization_code_with_pkce', accessTokenUrl: 'http://t', authUrl: 'http://a', redirect_uri: 'https://oauth.pstmn.io/v1/callback' }), 'r').auth
+  assert.deepEqual([web.grant, web.authUrl, web.redirect], ['code', 'http://a', ''])
+  assert.match(pm({ grant_type: 'implicit' }).notes[0].text, /OAuth 2/)
+  const ins = file({ _type: 'export', __export_format: 4, resources: [{ _id: 'w', _type: 'workspace', name: 'w' }, { _id: 'r', _type: 'request', parentId: 'w', name: 'r', url: 'x', authentication: { type: 'oauth2', grantType: 'client_credentials', accessTokenUrl: 'http://t', clientId: 'i', clientSecret: 's', scope: 'a', credentialsInBody: true } }] })
+  assert.deepEqual(byName(ins, 'r').auth, want)
+  const bru = file('meta {\n  name: r\n}\n\nget {\n  url: x\n  auth: oauth2\n}\n\nauth:oauth2 {\n  grant_type: client_credentials\n  access_token_url: http://t\n  client_id: i\n  client_secret: s\n  scope: a\n  credentials_placement: body\n}\n', 'r.bru')
+  assert.deepEqual(byName(bru, 'r').auth, want)
+  const oa = file({ openapi: '3.0.0', info: { title: 'x' }, security: [{ o: ['read'] }], components: { securitySchemes: { o: { type: 'oauth2', flows: { clientCredentials: { tokenUrl: 'http://t' } } } } }, paths: { '/a': { get: {} } } })
+  assert.deepEqual([oa.collections[0].auth.tokenUrl, oa.collections[0].auth.clientSecret, oa.collections[0].auth.scope], ['http://t', '{{clientSecret}}', 'read'])
+})
 test('unknown files say no', () => { for (const x of [{ a: 1 }, [], '"x"', 'hello', '{', { name: 'pkg', version: '1.0.0' }]) assert.equal(file(x), null) })
 
 test('apps on this computer: found, chosen, added; their files stay as they were', async () => {

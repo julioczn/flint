@@ -202,8 +202,9 @@ test('socket.io: namespace, handshake, ack, server events, refusal, reconnection
   store.saveEnv({ id: 'e1', name: 'l', vars: [{ name: 'tk', value: 'T' }] })
   const r = req({ kind: 'socketio', url: `ws://127.0.0.1:${srv.port}/chat`, params: [kv('q', 'a b')], headers: [kv('X-A', '1')], auth: { type: 'bearer', token: 'B' }, handshake: '{"token":"{{tk}}"}', socketPath: 'rt', rpcMethod: 'msg', body: '["oi", {"n": 1}]', ack: true })
   const p = prepare(store, r)
+  const target = await runner.ioTarget(p)
   const has = (type, n = 1) => until(() => ev.filter((e) => e.type === type).length >= n)
-  s.connect('r', runner.ioTarget(p))
+  s.connect('r', target)
   await has('open')
   assert.deepEqual(seen, { query: 'a b', header: '1', auth: 'Bearer B' })
   s.send('r', runner.ioMessage(p))
@@ -225,16 +226,16 @@ test('socket.io: namespace, handshake, ack, server events, refusal, reconnection
   await has('close')
   assert.throws(() => s.send('r', runner.ioMessage(p)), /não está aberta/)
 
-  assert.deepEqual((await ioExchange(runner.ioTarget(p), runner.ioMessage(p), 200)).map((x) => x.split(':')[0]), ['eco', 'bin', '(ack) msg'])
+  assert.deepEqual((await ioExchange(target, runner.ioMessage(p), 200)).map((x) => x.split(':')[0]), ['eco', 'bin', '(ack) msg'])
   // Refused by the server: says why, and does not insist.
-  await assert.rejects(ioExchange({ ...runner.ioTarget(p), handshake: '' }, runner.ioMessage(p), 200), /sem acesso.*7/)
+  await assert.rejects(ioExchange({ ...target, handshake: '' }, runner.ioMessage(p), 200), /sem acesso.*7/)
   ev.length = 0
-  s.connect('r', { ...runner.ioTarget(p), handshake: '{}' })
+  s.connect('r', { ...target, handshake: '{}' })
   await has('close')
   assert.deepEqual(ev.map((e) => e.type), ['error', 'close'])
-  assert.throws(() => s.connect('r', { ...runner.ioTarget(p), handshake: '[1]' }), /objeto JSON/)
+  assert.throws(() => s.connect('r', { ...target, handshake: '[1]' }), /objeto JSON/)
   // A server that isn't there; the full address pasted.
-  await assert.rejects(ioExchange({ ...runner.ioTarget(p), url: 'http://127.0.0.1:9/' }, runner.ioMessage(p), 200), /ECONNREFUSED/)
+  await assert.rejects(ioExchange({ ...target, url: 'http://127.0.0.1:9/' }, runner.ioMessage(p), 200), /ECONNREFUSED/)
 })
 test('socket.io: the full address works too', async (t) => {
   const server = http.createServer()

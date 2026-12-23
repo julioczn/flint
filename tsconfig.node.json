@@ -6,7 +6,7 @@
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "rewriteRelativeImportExtensions": true,
-    "lib": ["es2023"],
+    "lib": ["ES2024"],
     "types": ["node"],
     "rootDir": ".",
     "outDir": "out",

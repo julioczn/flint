@@ -11,6 +11,8 @@ import ResponseView from './components/ResponseView.vue'
 import QuickSearch from './components/QuickSearch.vue'
 import EnvDialog from './components/EnvDialog.vue'
 import GitHubDialog from './components/GitHubDialog.vue'
+import RunDialog from './components/RunDialog.vue'
+import NetworkDialog from './components/NetworkDialog.vue'
 import ImportDialog from './components/ImportDialog.vue'
 import CollectionDialog from './components/CollectionDialog.vue'
 import AiPanel from './components/AiPanel.vue'
@@ -114,6 +116,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey, true); room
         <button class="act" :class="{ on: ai.panel }" :title="`${t('Assistente')} (${mod}J)`" @click="ai.panel = !ai.panel"><Icon name="sparkle" :size="18" /></button>
         <button class="act" :title="t('Agentes externos (MCP)')" @click="ai.dialog = 'mcp'"><Icon name="server" :size="18" /></button>
         <button class="act" :title="t('Salvar no GitHub')" @click="store.dialog = { type: 'github' }"><Icon name="github" :size="18" /></button>
+        <button class="act" :title="t('Rede: cookies, proxy e certificados')" @click="store.dialog = { type: 'network' }"><Icon name="globe" :size="18" /></button>
         <button class="act" :title="`${t('Buscar')} (${mod}K)`" @click="store.search = true"><Icon name="search" :size="18" /></button>
         <button class="act" :title="`${t('Atalhos')} (${mod}/)`" @click="store.dialog = { type: 'shortcuts' }"><Icon name="keyboard" :size="18" /></button>
       </nav>
@@ -168,6 +171,8 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey, true); room
   <QuickSearch v-if="store.search" />
   <EnvDialog v-if="store.dialog?.type === 'env'" />
   <GitHubDialog v-if="store.dialog?.type === 'github' && store.github" />
+  <RunDialog v-if="store.dialog?.type === 'run'" :collection="store.dialog.collection" :folder="store.dialog.folder" />
+  <NetworkDialog v-if="store.dialog?.type === 'network'" />
   <ImportDialog v-if="store.dialog?.type === 'import'" />
   <CollectionDialog v-if="store.dialog?.type === 'collection'" :id="store.dialog.id" />
   <Modal v-if="store.dialog?.type === 'shortcuts'" :title="t('Atalhos')" width="420px" @close="store.dialog = null">

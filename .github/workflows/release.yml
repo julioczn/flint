@@ -65,6 +65,7 @@ jobs:
           - **Fedora / RHEL / Rocky / Alma / CentOS Stream**: `sudo dnf install ./flint-apiclient-*.x86_64.rpm`
           - **Arch / Manjaro / EndeavourOS**: `sudo pacman -U ./flint-apiclient-*-x86_64.pacman`
           - **Any Linux**: the portable `.AppImage`.
+          - **Command line / CI**: `node flint-cli.mjs run <folder>` (Node 22 or newer).
           NOTES
       - name: Create or update the draft release
         env:

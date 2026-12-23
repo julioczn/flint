@@ -56,9 +56,17 @@ Se o `npm install` não baixar o Electron, rode `node node_modules/electron/inst
 - Ao renomear, `pasta/nome` move a requisição para a pasta. Também dá para arrastar.
 - Importa o que o Insomnia, o Bruno, o Yaak e o Thunder Client guardam no computador (acha sozinho), a sua conta do
   Postman ou arquivos: Postman, Insomnia, Bruno, Yaak, Hoppscotch, Thunder Client, OpenAPI/Swagger, HAR e `.http`.
-  Scripts e testes não são importados.
+  Scripts e testes não são importados. O menu da collection exporta para o Postman ou como pasta YAML, sem os segredos.
 
 **Variáveis**: `{{nome}}` em qualquer campo, com o valor do ambiente ativo. Prontas: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoDate}}`, `{{$randomInt}}`. Em "Capturar", um caminho como `data.token` vira variável depois de cada envio com sucesso.
+
+**Testes**: na aba "Testes", confira status, tempo, header, corpo ou um valor do JSON, sem código. "Rodar a collection…", no menu dela, envia tudo em sequência, na ordem da lista.
+
+**Autenticação**: Bearer, Basic, API key e OAuth 2 (client credentials, login pelo navegador com PKCE e senha). O token é guardado cifrado e renovado sozinho.
+
+**Rede** (ícone do globo): cookies, proxy (o do sistema ou outro), autoridade própria e certificado de cliente por servidor.
+
+**Resposta**: filtre o JSON com caminhos como `items[*].name`, `..email` ou `items[?(@.price > 10)]`. Em Opções, copie a requisição como cURL, JavaScript, Python ou Go.
 
 **GraphQL**: "Buscar schema" liga o autocomplete. **gRPC**: os métodos vêm da reflection do servidor ou de um `.proto`; uma lista JSON envia várias mensagens.
 
@@ -69,6 +77,16 @@ Se o `npm install` não baixar o Electron, rode `node node_modules/electron/inst
 Collections, ambientes e `.proto` ficam num repositório **privado**, em YAML, um arquivo por requisição. Entre com o login do `gh` ou com um token (Contents: Read and write). A sincronização roda 15 s depois de editar, ao abrir e a cada 10 minutos. Se a mesma requisição mudar dos dois lados no mesmo campo, ficam as duas: a do repositório ganha "(GitHub)" no nome.
 
 **Segredos não vão para o GitHub**: variáveis com cadeado e credenciais digitadas em autenticação, headers, parâmetros e campos com nome de credencial. Ficam cifrados neste computador; cada pessoa preenche os seus. Texto no corpo ou na URL vai como está: ali, use `{{variavel}}`.
+
+## Linha de comando
+
+O `flint-cli.mjs`, anexado a cada release, roda o repositório sincronizado ou uma pasta exportada e confere os testes. Só precisa do Node.js 22+.
+
+```sh
+node flint-cli.mjs run ./minha-api --env produção --junit resultado.xml
+```
+
+Sai com 1 se algo falhar. Os segredos não estão nos arquivos: passe cada um por `--var nome=valor` ou na variável de ambiente `FLINT_VAR_<NOME>`. WebSocket e Socket.IO são pulados, e o login OAuth pelo navegador não funciona ali. Veja as outras opções em `--help`.
 
 ## Agentes
 
