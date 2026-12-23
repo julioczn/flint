@@ -4,8 +4,10 @@ import fs from 'node:fs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, shell } from 'electron'
 import { Store } from './lib/store.cts'
 import { History } from './lib/history.cts'
+import { Importer } from './lib/import.cts'
 import { prepare, Runner } from './net/run.cts'
 import { WsSessions } from './net/ws.cts'
+import { IoSessions } from './net/socketio.cts'
 import { AiHub } from './ai/hub.cts'
 import type { AiSettingsPatch, Decision } from './ai/hub.cts'
 import { McpHost } from './ai/mcp.cts'
@@ -13,8 +15,8 @@ import { Assistant } from './ai/assistant.cts'
 import type { ModelsQuery } from './ai/assistant.cts'
 import { GitHubSync } from './github-sync.cts'
 import { cleanRequest } from '../shared/model.mts'
-import { fromPostman, toCurl } from '../shared/importers.mts'
-import type { Imported } from '../shared/importers.mts'
+import { toCurl } from '../shared/importers.mts'
+import { FILE_TYPES } from '../shared/import.mts'
 import type { Sent } from '../shared/bridge.mts'
 import { t } from '../shared/i18n.mts'
 
@@ -59,8 +61,10 @@ function setup(): void {
   fs.mkdirSync(userData, { recursive: true })
   const store = new Store(userData, safeStorage)
   const history = new History(userData)
+  const importer = new Importer(store)
   const runner = new Runner(store)
   const ws = new WsSessions((e) => broadcast('ws', e))
+  const io = new IoSessions((e) => broadcast('ws', e))
   const sync = new GitHubSync(userData, store, safeStorage)
   const hub = new AiHub({ userData, safe: safeStorage, store, runner, history })
   const mcp = new McpHost(hub, app.getVersion())
@@ -124,10 +128,20 @@ function setup(): void {
     'ws.connect': (request) => {
       const p = prepare(store, cleanRequest(request))
       store.trust(p.origin)
-      ws.connect(p.req.id, runner.wsTarget(p))
+      if (p.req.kind === 'socketio') {
+        ws.close(p.req.id)
+        io.connect(p.req.id, runner.ioTarget(p))
+      } else {
+        io.close(p.req.id)
+        ws.connect(p.req.id, runner.wsTarget(p))
+      }
     },
-    'ws.send': (request) => ws.send(request.id, prepare(store, cleanRequest(request)).body),
-    'ws.close': (id: string) => ws.close(id),
+    'ws.send': (request) => {
+      const p = prepare(store, cleanRequest(request))
+      if (p.req.kind === 'socketio') io.send(p.req.id, runner.ioMessage(p))
+      else ws.send(p.req.id, p.body)
+    },
+    'ws.close': (id: string) => { ws.close(id); io.close(id) },
     'graphql.schema': (request) => {
       const p = prepare(store, { ...cleanRequest(request), query: '', variables: '' })
       return runner.graphqlSchema(p)
@@ -143,24 +157,18 @@ function setup(): void {
     },
     'curl': (request) => {
       const p = prepare(store, cleanRequest(request))
-      if (p.req.kind === 'grpc' || p.req.kind === 'ws') throw new Error(t('cURL só serve para requisições HTTP'))
+      if (['grpc', 'ws', 'socketio'].includes(p.req.kind)) throw new Error(t('cURL só serve para requisições HTTP'))
       return toCurl({ method: p.method, url: p.url, headers: p.headers, body: p.body, fields: p.fields } satisfies Sent)
     },
     'pickFile': async () => (await pick())[0] || null,
-    'import.postman': async () => {
-      const out: Imported = { collections: [], requests: [], environments: [] }
-      for (const f of await pick([{ name: 'Postman', extensions: ['json'] }], true)) {
-        let r: Imported
-        try {
-          r = fromPostman(JSON.parse(fs.readFileSync(f, 'utf8')))
-        } catch {
-          throw new Error(t('{file} não é uma collection nem um ambiente do Postman (v2)', { file: path.basename(f) }))
-        }
-        for (const k of ['collections', 'requests', 'environments'] as const) (out[k] as unknown[]).push(...r[k])
-      }
-      if (out.collections.length || out.environments.length) store.importAll(out)
-      return { requests: out.requests.length, environments: out.environments.length, first: out.requests[0]?.id || null }
+    'import.apps': () => importer.apps(app.getPath('appData')),
+    'import.files': async () => importer.files(await pick([{ name: t('Collections e APIs'), extensions: FILE_TYPES }], true)),
+    'import.folder': async () => {
+      const r = await dialog.showOpenDialog(win(), { properties: ['openDirectory'] })
+      return r.canceled ? null : importer.folder(r.filePaths[0])
     },
+    'import.postman': (key: string) => importer.postman(key),
+    'import.add': (ids: string[]) => importer.add(ids),
     'open': (url: string) => { if (/^https:\/\//.test(url)) return shell.openExternal(url) },
 
     'history': () => history.entries,
@@ -210,6 +218,7 @@ function setup(): void {
   app.on('before-quit', () => {
     history.flush()
     ws.closeAll()
+    io.closeAll()
     mcp.stop().catch(() => {})
   })
 }

@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import http from 'node:http'
+import { Server } from 'socket.io'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { AiHub } from '../out/electron/ai/hub.cjs'
@@ -72,6 +74,23 @@ test('agents: never see secrets, and cannot send them to a new server', async (t
   assert.match((await hub.callTool('send_request', { request_id: 'lit', url: evil.url })).text, /REJECTED/)
   assert.match((await hub.callTool('send_request', { url: evil.url + '/?q={{tk}}' })).text, /REJECTED/)
   assert.equal(evil.seen.length, 0)
+})
+test('agents: socket.io asks first, brings the events, hides the handshake', async (t) => {
+  const server = http.createServer()
+  const io = new Server(server)
+  io.on('connection', (c) => c.on('msg', (a, cb) => { c.emit('eco', a, c.handshake.auth.token); cb('ok') }))
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok))
+  t.after(() => io.close())
+  const { store, hub, asked, answer } = kit()
+  store.saveRequest(req({ id: 'io', name: 'io', kind: 'socketio', url: `http://127.0.0.1:${server.address().port}`, handshake: '{"token": "HAND-SECRET", "room": 1}', rpcMethod: 'msg', body: '{"a":1}', ack: true }))
+  assert.match((await hub.callTool('send_request', { request_id: 'io' })).text, /REJECTED/)
+  assert.match(asked[0].reasons.join(), /Socket\.IO.*segredo/)
+  assert.match(asked[0].target, /Socket\.IO msg/)
+  answer({ ok: true })
+  const out = (await hub.callTool('send_request', { request_id: 'io' })).text
+  assert.match(out, /2 event\(s\)[^]*eco[^]*\(ack\) msg: ok/)
+  assert.match((await hub.callTool('send_request', { request_id: 'io', ack: 'yes' })).text, /true or false/)
+  assert.doesNotMatch(out + JSON.stringify(asked) + (await hub.callTool('get_request', { request_id: 'io' })).text, /HAND-SECRET/)
 })
 test('agents: saving', async () => {
   const { store, hub, asked, answer } = kit()

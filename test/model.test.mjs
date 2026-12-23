@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Resolver, formatJson, jsonPath, publicDoc, secretsOf, restoreSecrets, isProtoPath, cleanRequest, effectiveAuth, newRequest, kv } from '../out/shared/model.mjs'
-import { fromCurl, toCurl, fromPostman, isCurl, splitUrl } from '../out/shared/importers.mjs'
+import { fromCurl, toCurl, isCurl, splitUrl } from '../out/shared/importers.mjs'
 
 test('variables: nested, dynamic, missing and secret', () => {
   const r = new Resolver([{ name: 'host', value: 'x.dev' }, { name: 'url', value: 'https://{{host}}' }, { name: 'tk', value: 's3', secret: true }, { name: 'blank', value: '', secret: true }])
@@ -85,17 +85,10 @@ test('cURL out and back in', () => {
   assert.equal(r.headers.find((h) => h.key === 'X-Q').value, "it's")
 })
 test('splitUrl tolerates bad escapes', () => assert.equal(splitUrl('http://x?a=%zz').params[0].value, '%zz'))
-
-test('Postman collection and environment', () => {
-  const d = fromPostman({
-    info: { name: 'Loja', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, auth: { type: 'bearer', bearer: [{ key: 'token', value: '{{tk}}' }] },
-    item: [{ name: 'Users', item: [{ name: 'Create', request: { method: 'POST', url: { raw: '{{base}}/users?x=1', query: [{ key: 'x', value: '1' }] }, header: [{ key: 'A', value: 'b', disabled: true }], body: { mode: 'raw', raw: '{"a":1}', options: { raw: { language: 'json' } } } } }] }, { name: 'Root', request: 'https://x.dev' }],
-  })
-  assert.equal(d.collections[0].name, 'Loja')
-  assert.equal(d.collections[0].auth.type, 'bearer')
-  const c = d.requests.find((r) => r.name === 'Create')
-  assert.deepEqual([c.folder, c.method, c.url, c.bodyType, c.params.length, c.headers[0].on], ['Users', 'POST', '{{base}}/users', 'json', 1, false])
-  assert.equal(d.requests.length, 2)
-  const e = fromPostman({ name: 'Prod', _postman_variable_scope: 'environment', values: [{ key: 'tk', value: 'x', type: 'secret', enabled: true }] })
-  assert.deepEqual(e.environments[0].vars, [{ name: 'tk', value: 'x', secret: true }])
+test('handshake: a typed credential stays here, variables and other values go', () => {
+  const doc = (handshake) => ({ collections: [], environments: [], protos: [], requests: [newRequest({ id: 'r', handshake })] })
+  const typed = doc('{ "token": "abc", "room": "x" }')
+  assert.equal(publicDoc(typed).requests[0].handshake, '')
+  assert.deepEqual(restoreSecrets(publicDoc(typed), secretsOf(typed)), typed)
+  for (const h of ['{ "token": "{{token}}" }', '{ "token": "Bearer {{token}}" }', '{ "room": "x" }', '']) assert.equal(publicDoc(doc(h)).requests[0].handshake, h)
 })

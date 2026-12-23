@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { cleanDoc, cleanRequest, cleanAuth, cleanVars, emptyDoc, isProtoPath, newId, newRequest, kv, publicDoc, restoreSecrets, secretsOf } from '../../shared/model.mts'
 import type { Collection, Doc, Environment, Proto, Req, Variable } from '../../shared/model.mts'
-import type { Imported } from '../../shared/importers.mts'
+import type { Imported } from '../../shared/import.mts'
 import type { WorkspaceState } from '../../shared/bridge.mts'
 import { t } from '../../shared/i18n.mts'
 import { decrypt, encrypt } from './secret.cts'
@@ -159,7 +159,8 @@ export class Store extends EventEmitter {
   importAll(d: Imported): void {
     this.doc.collections.push(...d.collections)
     this.doc.requests.push(...d.requests)
-    this.doc.environments.push(...d.environments)
+    this.doc.environments.push(...d.environments.map(({ of: _of, ...e }) => e))
+    this.doc.protos.push(...d.protos.filter((p) => !this.doc.protos.some((x) => x.id === p.id)))
     if (!this.activeEnv && d.environments.length) this.activeEnv = d.environments[0].id
     this.changed()
   }

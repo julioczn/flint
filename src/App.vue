@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ai, initAi } from './lib/ai'
 import { activeEnv, call, createRequest, go, isMac, mod, store, t } from './lib/store'
 import Icon from './components/Icon.vue'
@@ -21,26 +21,44 @@ import McpDialog from './components/McpDialog.vue'
 const size = (k: string, or: number) => ref(Number(localStorage.getItem(k)) || or)
 const side = size('side', 260)
 const split = size('split', 50) // % of the width for the request
+const splitBelow = size('splitBelow', 50) // % of the height, with the response below
 const chat = size('chat', 360)
 const work = ref<HTMLElement | null>(null)
 
-function resize(e: MouseEvent, move: (dx: number, ev: MouseEvent) => void) {
+// The response goes beside the request or below it, as chosen; below anyway when there is no room.
+const below = ref(localStorage.getItem('response') === 'below')
+const narrow = ref(false)
+const stacked = computed(() => below.value || narrow.value)
+const layoutTitle = computed(() => (below.value ? t('Resposta ao lado') : narrow.value ? t('Sem espaço para a resposta ao lado') : t('Resposta embaixo')))
+function toggleLayout() {
+  if (narrow.value && !below.value) return
+  below.value = !below.value
+  localStorage.setItem('response', below.value ? 'below' : 'side')
+}
+const room = new ResizeObserver(([e]) => { narrow.value = e.contentRect.width <= 640 })
+watch(work, (el) => { room.disconnect(); if (el) room.observe(el) })
+
+function resize(e: MouseEvent, move: (dx: number, ev: MouseEvent) => void, cursor = 'col-resize') {
   const x0 = e.clientX
   const on = (ev: MouseEvent) => move(ev.clientX - x0, ev)
   const up = () => {
     window.removeEventListener('mousemove', on)
     window.removeEventListener('mouseup', up)
     document.body.style.cursor = ''
-    for (const [k, v] of Object.entries({ side, split, chat })) localStorage.setItem(k, String(v.value))
+    for (const [k, v] of Object.entries({ side, split, splitBelow, chat })) localStorage.setItem(k, String(v.value))
   }
-  document.body.style.cursor = 'col-resize'
+  document.body.style.cursor = cursor
   window.addEventListener('mousemove', on)
   window.addEventListener('mouseup', up)
 }
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v))
 const dragSide = (e: MouseEvent) => { const w = side.value; resize(e, (d) => { side.value = clamp(w + d, 180, 520) }) }
 const dragChat = (e: MouseEvent) => { const w = chat.value; resize(e, (d) => { chat.value = clamp(w - d, 280, 620) }) }
-const dragSplit = (e: MouseEvent) => { const b = work.value!.getBoundingClientRect(); resize(e, (_d, ev) => { split.value = clamp(((ev.clientX - b.left) / b.width) * 100, 25, 75) }) }
+function dragSplit(e: MouseEvent) {
+  const b = work.value!.getBoundingClientRect()
+  if (stacked.value) resize(e, (_d, ev) => { splitBelow.value = clamp(((ev.clientY - b.top) / b.height) * 100, 25, 75) }, 'row-resize')
+  else resize(e, (_d, ev) => { split.value = clamp(((ev.clientX - b.left) / b.width) * 100, 25, 75) })
+}
 
 const crumbs = computed(() => {
   const r = store.req
@@ -58,7 +76,7 @@ const panel = (p: 'collections' | 'history') => { store.panel = store.panel === 
 
 const SHORTCUTS = [
   [`${mod}Enter`, t('Enviar')], [`${mod}K`, t('Ir para requisição ou ambiente')], [`${mod}N`, t('Nova requisição')], [`${mod}E`, t('Ambientes')],
-  [`${mod}J`, t('Assistente')], [`${mod}B`, t('Mostrar ou esconder a lateral')], [`${isMac ? '⌘' : 'Alt+'}[`, t('Requisição anterior')], [`${isMac ? '⌘' : 'Alt+'}]`, t('Próxima requisição')], [`${mod}F`, t('Buscar na resposta ou no corpo')],
+  [`${mod}J`, t('Assistente')], [`${mod}B`, t('Mostrar ou esconder a lateral')], [`${mod}L`, t('Resposta ao lado ou embaixo')], [`${isMac ? '⌘' : 'Alt+'}[`, t('Requisição anterior')], [`${isMac ? '⌘' : 'Alt+'}]`, t('Próxima requisição')], [`${mod}F`, t('Buscar na resposta ou no corpo')],
 ]
 function onKey(e: KeyboardEvent) {
   if (ai.approvals.length || store.dialog || ai.dialog) return
@@ -74,6 +92,7 @@ function onKey(e: KeyboardEvent) {
   else if (k === 'e') run(() => { store.dialog = { type: 'env' } })
   else if (k === 'j') run(() => { ai.panel = !ai.panel })
   else if (k === 'b') run(() => panel(store.panel || 'collections'))
+  else if (k === 'l') run(toggleLayout)
   else if (k === '/') run(() => { store.dialog = { type: 'shortcuts' } })
 }
 function pickEnv(e: Event) {
@@ -82,7 +101,7 @@ function pickEnv(e: Event) {
   else call('env.activate', el.value || null)
 }
 onMounted(() => { window.addEventListener('keydown', onKey, true); initAi().catch((e) => console.error(e)) })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
+onBeforeUnmount(() => { window.removeEventListener('keydown', onKey, true); room.disconnect() })
 </script>
 
 <template>
@@ -113,6 +132,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
             <input v-model="store.req.name" class="title" :aria-label="t('Nome da requisição')" spellcheck="false" />
           </div>
           <span v-else class="grow" />
+          <button v-if="store.req" class="btn ghost icon sm" :disabled="narrow && !below" :title="`${layoutTitle} (${mod}L)`" :aria-label="layoutTitle" @click="toggleLayout"><Icon :name="below ? 'splitSide' : 'splitBelow'" :size="14" /></button>
           <div class="env">
             <select :value="store.activeEnv || ''" :aria-label="t('Ambiente')" @change="pickEnv">
               <option value="">{{ t('Sem ambiente') }}</option>
@@ -122,14 +142,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
             <button :title="`${t('Editar variáveis')} (${mod}E)`" @click="store.dialog = { type: 'env' }"><Icon name="edit" :size="13" /></button>
           </div>
         </header>
-        <div v-if="store.req" ref="work" class="work">
-          <div class="half" :style="{ '--w': split + '%' }"><RequestView /></div>
+        <div v-if="store.req" ref="work" class="work" :class="{ stacked }">
+          <div class="half" :style="{ flexBasis: (stacked ? splitBelow : split) + '%' }"><RequestView /></div>
           <div class="half rest"><ResponseView /><div class="grip" @mousedown.prevent="dragSplit" /></div>
         </div>
         <div v-else class="empty">
           <Icon name="send" :size="28" /><div>{{ t('Nenhuma requisição aberta') }}</div>
           <button class="btn primary" @click="createRequest({}, { rename: true })"><Icon name="plus" :size="13" /> {{ t('Nova requisição') }}</button>
-          <button class="btn ghost" @click="store.dialog = { type: 'import' }">{{ t('Importar cURL ou Postman') }}</button>
+          <button class="btn ghost" @click="store.dialog = { type: 'import' }">{{ t('Importar de outro app') }}</button>
         </div>
       </main>
 
@@ -180,7 +200,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 .grip { position: absolute; top: 0; bottom: 0; left: -3px; width: 6px; cursor: col-resize; z-index: 5; }
 .grip.right { left: auto; right: -3px; }
 .grip:hover { background: var(--sel-2); }
-.content { container-type: inline-size; flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--surface-2); }
+.content { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--surface-2); }
 header { display: flex; align-items: center; gap: 2px; flex: none; height: 40px; padding: 0 10px 0 8px; background: var(--surface-1); border-bottom: 1px solid var(--line); }
 header .btn:disabled { opacity: 0.25; }
 .crumbs { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; margin-left: 8px; white-space: nowrap; color: var(--fg-4); }
@@ -194,15 +214,11 @@ header .btn:disabled { opacity: 0.25; }
 .env button { display: grid; place-items: center; width: 28px; border: 0; border-left: 1px solid var(--line-2); background: transparent; color: var(--fg-3); cursor: pointer; }
 .env button:hover { color: var(--fg); }
 .work { flex: 1; display: flex; min-height: 0; }
-.half { flex: none; width: var(--w); min-width: 0; min-height: 0; }
-.rest { position: relative; flex: 1; border-left: 1px solid var(--line); }
-/* No room side by side: the response goes below. */
-@container (max-width: 640px) {
-  .work { flex-direction: column; }
-  .half { flex: 1.2 1 0; width: 100%; }
-  .rest { flex: 1 1 0; border-left: 0; border-top: 1px solid var(--line-2); }
-  .rest .grip { display: none; }
-}
+.half { flex: none; min-width: 0; min-height: 0; }
+.rest { position: relative; flex: 1 1 0; border-left: 1px solid var(--line); }
+.work.stacked { flex-direction: column; }
+.stacked .rest { border-left: 0; border-top: 1px solid var(--line-2); }
+.stacked .grip { top: -3px; bottom: auto; left: 0; right: 0; width: auto; height: 6px; cursor: row-resize; }
 @media (max-width: 1080px) {
   .body { position: relative; }
   .side.chat { position: absolute; top: 0; right: 0; bottom: 0; z-index: 20; box-shadow: -12px 0 40px rgba(0, 0, 0, 0.6); }

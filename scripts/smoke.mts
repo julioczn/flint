@@ -106,6 +106,7 @@ await check('HTTP request', call('send', { runId: 'smoke1', request }), (v) => {
 })
 // gRPC loads its own files at run time: a closed port must give a network error.
 await check('gRPC module', `${call('grpc.methods', { kind: 'grpc', url: 'grpc://127.0.0.1:1' })}.then(() => 'connected?', (e) => String(e.message))`, (v) => v !== 'connected?' && !/Cannot find|ENOENT|not defined|undefined/i.test(v))
+await check('looks for other apps', call('import.apps'), (v) => Array.isArray(v) && v.every((s: { error?: string }) => !s.error))
 const ai = await check('MCP server starts', call('ai.update', { mcp: { enabled: true, port: 7399 } }), (v) => v.mcp.running && /^http:\/\/127\.0\.0\.1:/.test(v.mcp.url))
 const init = (token: string) =>
   fetch(ai.mcp.url, {

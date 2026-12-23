@@ -4,11 +4,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { createRequire } from 'node:module'
+import http from 'node:http'
 import { WebSocketServer } from 'ws'
+import { Server } from 'socket.io'
 import { buildSchema, graphql } from 'graphql'
 import { prepare, Runner } from '../out/electron/net/run.cjs'
 import { sendHttp } from '../out/electron/net/http.cjs'
 import { WsSessions, wsExchange } from '../out/electron/net/ws.cjs'
+import { IoSessions, ioArgs, ioExchange } from '../out/electron/net/socketio.cjs'
 import { kv } from '../out/shared/model.mjs'
 import { emptyStore, req, serve, tmp, until } from './helpers.mjs'
 
@@ -172,4 +175,73 @@ test('grpc: .proto, every streaming shape, metadata, errors', async (t) => {
     const err = await run(g({ rpcMethod: 'demo.Greeter/Hi', body: '{"name":"err"}' }))
     assert.deepEqual([err.ok, err.status, err.statusText, err.error], [false, 5, 'NOT_FOUND', 'sumiu'])
   }
+})
+
+test('socket.io: arguments', () => {
+  assert.deepEqual([ioArgs(''), ioArgs('oi, tudo bem'), ioArgs('{"a":1}'), ioArgs('["a",[2]]'), ioArgs('12'), ioArgs('"x"')], [[], ['oi, tudo bem'], [{ a: 1 }], ['a', [2]], [12], ['x']])
+  assert.throws(() => ioArgs('{"a":'), /JSON válido/)
+})
+test('socket.io: namespace, handshake, ack, server events, refusal, reconnection', async (t) => {
+  const seen = {}
+  const start = (port = 0) => new Promise((ok) => {
+    const server = http.createServer()
+    const io = new Server(server, { path: '/rt', pingInterval: 150, pingTimeout: 150 })
+    io.of('/chat').use((s, next) => (s.handshake.auth.token === 'T' ? next() : next(Object.assign(new Error('sem acesso'), { data: { code: 7 } }))))
+    io.of('/chat').on('connection', (s) => {
+      Object.assign(seen, { query: s.handshake.query.q, header: s.handshake.headers['x-a'], auth: s.handshake.headers.authorization })
+      s.on('msg', (a, b, cb) => { s.emit('eco', a, b); s.emit('bin', Buffer.from('hi')); cb?.({ ok: true }) })
+      s.on('sai', () => s.disconnect())
+    })
+    server.listen(port, '127.0.0.1', () => ok({ io, port: server.address().port }))
+  })
+  const s = new IoSessions((e) => ev.push(e))
+  const ev = []
+  let srv = await start()
+  t.after(() => { s.closeAll(); srv.io.close() })
+  const { store, runner } = kit()
+  store.saveEnv({ id: 'e1', name: 'l', vars: [{ name: 'tk', value: 'T' }] })
+  const r = req({ kind: 'socketio', url: `ws://127.0.0.1:${srv.port}/chat`, params: [kv('q', 'a b')], headers: [kv('X-A', '1')], auth: { type: 'bearer', token: 'B' }, handshake: '{"token":"{{tk}}"}', socketPath: 'rt', rpcMethod: 'msg', body: '["oi", {"n": 1}]', ack: true })
+  const p = prepare(store, r)
+  const has = (type, n = 1) => until(() => ev.filter((e) => e.type === type).length >= n)
+  s.connect('r', runner.ioTarget(p))
+  await has('open')
+  assert.deepEqual(seen, { query: 'a b', header: '1', auth: 'Bearer B' })
+  s.send('r', runner.ioMessage(p))
+  await has('ack')
+  assert.deepEqual(ev.slice(1).map((e) => [e.type, e.event]), [['out', 'msg'], ['in', 'eco'], ['in', 'bin'], ['ack', 'msg']])
+  assert.deepEqual(JSON.parse(ev[2].text), ['oi', { n: 1 }])
+  assert.deepEqual([ev[3].text, JSON.parse(ev[4].text)], ['"[2 bytes] 6869"', { ok: true }])
+  assert.throws(() => s.send('r', { event: ' ', args: '', ack: false }), /nome do evento/)
+  // Longer than a ping and its timeout: the connection is kept alive.
+  await new Promise((ok) => setTimeout(ok, 500))
+  assert.equal(ev.length, 5)
+
+  // The server goes away and comes back.
+  await srv.io.close()
+  await has('retry')
+  srv = await start(srv.port)
+  await until(() => ev.filter((e) => e.type === 'open').length === 2, 8000)
+  s.send('r', { event: 'sai', args: '', ack: false })
+  await has('close')
+  assert.throws(() => s.send('r', runner.ioMessage(p)), /não está aberta/)
+
+  assert.deepEqual((await ioExchange(runner.ioTarget(p), runner.ioMessage(p), 200)).map((x) => x.split(':')[0]), ['eco', 'bin', '(ack) msg'])
+  // Refused by the server: says why, and does not insist.
+  await assert.rejects(ioExchange({ ...runner.ioTarget(p), handshake: '' }, runner.ioMessage(p), 200), /sem acesso.*7/)
+  ev.length = 0
+  s.connect('r', { ...runner.ioTarget(p), handshake: '{}' })
+  await has('close')
+  assert.deepEqual(ev.map((e) => e.type), ['error', 'close'])
+  assert.throws(() => s.connect('r', { ...runner.ioTarget(p), handshake: '[1]' }), /objeto JSON/)
+  // A server that isn't there; the full address pasted.
+  await assert.rejects(ioExchange({ ...runner.ioTarget(p), url: 'http://127.0.0.1:9/' }, runner.ioMessage(p), 200), /ECONNREFUSED/)
+})
+test('socket.io: the full address works too', async (t) => {
+  const server = http.createServer()
+  const io = new Server(server)
+  io.on('connection', (s) => s.emit('oi', 1))
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok))
+  t.after(() => io.close())
+  const to = { url: `http://127.0.0.1:${server.address().port}/socket.io/?EIO=4&transport=websocket`, headers: [], verifyTls: true, timeoutMs: 2000, path: '', handshake: '' }
+  assert.deepEqual(await ioExchange(to, { event: '', args: '', ack: false }, 150), ['oi: 1'])
 })

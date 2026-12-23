@@ -136,7 +136,7 @@ export async function deleteRequests(ids: string[]) {
 export async function send() {
   const r = store.req
   if (!r) return
-  if (r.kind === 'ws') return wsSend()
+  if (r.kind === 'ws' || r.kind === 'socketio') return wsSend()
   if (store.running) return
   await flush()
   const runId = crypto.randomUUID()
@@ -209,6 +209,7 @@ export async function init() {
     s.log.push(e)
     if (s.log.length > 1000) s.log.splice(0, s.log.length - 1000)
     if (e.type === 'open') s.state = 'open'
+    if (e.type === 'retry') s.state = 'opening'
     if (e.type === 'close') s.state = 'closed'
   })
   const [ws, github, history] = await Promise.all([call<WorkspaceState>('workspace'), call<GitHubState>('github'), call<HistoryEntry[]>('history')])

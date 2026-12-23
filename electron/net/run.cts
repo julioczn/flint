@@ -11,6 +11,7 @@ import type { Store } from '../lib/store.cts'
 import { sendHttp } from './http.cts'
 import { describeGrpc, sendGrpc, target } from './grpc.cts'
 import type { WsTarget } from './ws.cts'
+import type { IoMessage, IoTarget } from './socketio.cts'
 
 /** A request with its variables filled in. */
 export interface Prepared {
@@ -22,6 +23,8 @@ export interface Prepared {
   headers: [string, string][]
   /** Body text (GraphQL and JSON-RPC envelopes included). */
   body: string
+  /** Socket.IO */
+  handshake?: string
   fields?: KV[]
   missing: string[]
   /** Names of the secret variables in use. */
@@ -51,6 +54,7 @@ export function prepare(store: Store, req: Req, overrides: Variable[] = []): Pre
     if (auth.in === 'query') params.push(kv(head.text(auth.key), head.text(auth.value || '')))
     else headers.push([head.text(auth.key), head.text(auth.value || '')])
   }
+  const handshake = req.kind === 'socketio' ? head.text(req.handshake) : undefined
   if (head.missing.size) throw new Error(t('Variável sem valor: {names}|Variáveis sem valor: {names}', { n: head.missing.size, names: [...head.missing].map((n) => `{{${n}}}`).join(', ') }))
 
   let origin: string
@@ -61,6 +65,7 @@ export function prepare(store: Store, req: Req, overrides: Variable[] = []): Pre
     const ws = req.kind === 'ws'
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = (LOCAL.test(url) ? (ws ? 'ws://' : 'http://') : ws ? 'wss://' : 'https://') + url
     if (ws) url = url.replace(/^http/i, 'ws')
+    if (req.kind === 'socketio') url = url.replace(/^ws/i, 'http')
     let u: URL
     try {
       u = new URL(url)
@@ -98,10 +103,10 @@ export function prepare(store: Store, req: Req, overrides: Variable[] = []): Pre
     if (!has('content-type')) headers.push(['Content-Type', 'application/json'])
     if (!has('accept')) headers.push(['Accept', gql ? 'application/graphql-response+json, application/json' : 'application/json'])
   } else {
-    method = req.kind === 'grpc' ? inBody.text(req.rpcMethod) : ''
+    method = req.kind === 'grpc' || req.kind === 'socketio' ? inBody.text(req.rpcMethod) : ''
     body = inBody.text(req.body)
   }
-  return { req, method, url, origin, headers, body, ...(fields && { fields }), missing: [...inBody.missing], secrets: [...new Set([...head.usedSecrets(), ...inBody.usedSecrets()])] }
+  return { req, method, url, origin, headers, body, ...(handshake && { handshake }), ...(fields && { fields }), missing: [...inBody.missing], secrets: [...new Set([...head.usedSecrets(), ...inBody.usedSecrets()])] }
 }
 
 function multipart(fields: KV[]): { type: string; body: Buffer } {
@@ -141,13 +146,20 @@ export class Runner {
     return { url: p.url, headers: p.headers, verifyTls: p.req.verifyTls, timeoutMs: p.req.timeout * 1000 }
   }
 
+  ioTarget(p: Prepared): IoTarget {
+    return { ...this.wsTarget(p), path: p.req.socketPath, handshake: p.handshake || '' }
+  }
+  ioMessage(p: Prepared): IoMessage {
+    return { event: p.method, args: p.body, ack: p.req.ack }
+  }
+
   async run(p: Prepared, o: RunOptions): Promise<RunResult> {
     const { req } = p
     const sent: Sent = { method: p.method, url: p.url, headers: p.headers, ...(p.fields ? { fields: p.fields } : p.body && { body: p.body }) }
     const base: RunResult = { runId: o.runId, requestId: req.id, kind: req.kind, at: Date.now(), source: o.source, ok: false, status: null, statusText: '', headers: [], body: '', contentType: '', size: 0, ms: 0, sent, ...(p.missing.length && { missing: p.missing }) }
     const t0 = performance.now()
     try {
-      if (req.kind === 'ws') throw new Error('ws')
+      if (req.kind === 'ws' || req.kind === 'socketio') throw new Error(req.kind)
       if (req.kind === 'grpc') {
         const r = await sendGrpc({ ...this.grpcSource(p), method: p.method, message: p.body, signal: o.signal, onChunk: o.onChunk })
         const text = r.body

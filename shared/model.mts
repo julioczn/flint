@@ -1,7 +1,7 @@
 // The workspace: collections, requests, environments and .proto files, plus the
 // pure logic on them that both processes need (variables, secrets, defaults).
 
-export type Kind = 'http' | 'graphql' | 'jsonrpc' | 'grpc' | 'ws'
+export type Kind = 'http' | 'graphql' | 'jsonrpc' | 'grpc' | 'ws' | 'socketio'
 export interface KV { key: string; value: string; on: boolean; /** multipart: value is a local file path */ file?: boolean }
 export type AuthType = 'inherit' | 'none' | 'bearer' | 'basic' | 'apikey'
 export interface Auth { type: AuthType; token?: string; user?: string; password?: string; key?: string; value?: string; in?: 'header' | 'query' }
@@ -21,19 +21,25 @@ export interface Req {
   headers: KV[]
   auth: Auth
   bodyType: BodyType
-  /** HTTP body text · JSON-RPC params · gRPC message · WebSocket message. */
+  /** HTTP body text · JSON-RPC params · gRPC message · WebSocket message · Socket.IO arguments. */
   body: string
   /** form / multipart fields */
   fields: KV[]
   /** GraphQL */
   query: string
   variables: string
-  /** JSON-RPC method, or gRPC "package.Service/Method" */
+  /** JSON-RPC method, or gRPC "package.Service/Method", or Socket.IO event */
   rpcMethod: string
   /** gRPC: id of a .proto file; '' = server reflection */
   proto: string
+  /** Socket.IO: JSON for socket.handshake.auth, where the server listens ('' = /socket.io), and whether to ask for a reply. */
+  handshake: string
+  socketPath: string
+  ack: boolean
   /** variable name ← path in the JSON response ("data.token") */
   captures: KV[]
+  /** Notes for whoever uses the request. */
+  description: string
   timeout: number
   redirects: boolean
   verifyTls: boolean
@@ -52,6 +58,7 @@ export const KINDS: { id: Kind; label: string; short: string }[] = [
   { id: 'jsonrpc', label: 'JSON-RPC', short: 'RPC' },
   { id: 'grpc', label: 'gRPC', short: 'gRPC' },
   { id: 'ws', label: 'WebSocket', short: 'WS' },
+  { id: 'socketio', label: 'Socket.IO', short: 'IO' },
 ]
 export const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 
@@ -63,7 +70,7 @@ export function newRequest(patch: Partial<Req> = {}): Req {
   return {
     id: newId(), name: '', collection: '', folder: '', kind: 'http', method: 'GET', url: '',
     params: [], headers: [], auth: { type: 'inherit' }, bodyType: 'none', body: '', fields: [],
-    query: '', variables: '', rpcMethod: '', proto: '', captures: [],
+    query: '', variables: '', rpcMethod: '', proto: '', handshake: '', socketPath: '', ack: false, captures: [], description: '',
     timeout: 30, redirects: true, verifyTls: true,
     ...patch,
   }
@@ -94,7 +101,7 @@ export function cleanRequest(v: any): Req {
     params: list(v?.params), headers: list(v?.headers), auth: cleanAuth(v?.auth, 'inherit'),
     bodyType: oneOf(v?.bodyType, ['none', 'json', 'text', 'xml', 'form', 'multipart'], 'none'),
     body: str(v?.body), fields: list(v?.fields), query: str(v?.query), variables: str(v?.variables),
-    rpcMethod: str(v?.rpcMethod), proto: str(v?.proto), captures: list(v?.captures),
+    rpcMethod: str(v?.rpcMethod), proto: str(v?.proto), handshake: str(v?.handshake), socketPath: str(v?.socketPath), ack: v?.ack === true, captures: list(v?.captures), description: str(v?.description),
     timeout: timeout > 0 ? Math.min(600, timeout) : d.timeout,
     redirects: v?.redirects !== false, verifyTls: v?.verifyTls !== false,
   }
@@ -178,24 +185,29 @@ export const SECRET_NAME = /(pass(word|wd|phrase)?|secret|token|api[-_]?key|auth
 // "Bearer {{token}}" holds no secret; "Bearer abc" does.
 const literal = (s: string | undefined): boolean => !!s && s.replace(VAR, '').replace(/^\s*(bearer|basic|token)\b/i, '').trim() !== ''
 
-/** Every field that may hold a secret: [key, object, field, secret whatever its text]. */
-type Place = [key: string, o: any, field: string, always: boolean]
+/** The credentials typed in a JSON text: values under a telling name that aren't just {{variables}}. */
+export const jsonSecrets = (text: string): string[] =>
+  [...text.matchAll(/"([^"\\]+)"\s*:\s*(?:"((?:[^"\\]|\\.)*)"|([^\s",{}[\]]+))/g)].filter((m) => SECRET_NAME.test(m[1])).map((m) => m[2] ?? m[3]).filter((v) => literal(v))
+
+/** Every field that may hold a secret: [key, object, field, whether this text is one]. */
+type Place = [key: string, o: any, field: string, secret: (text: string) => boolean]
 function places(d: Doc): Place[] {
   const out: Place[] = []
   const auth = (id: string, a: Auth) => {
-    if (a.type === 'bearer') out.push([`${id}/auth.token`, a, 'token', false])
-    if (a.type === 'basic') out.push([`${id}/auth.password`, a, 'password', false])
-    if (a.type === 'apikey') out.push([`${id}/auth.value`, a, 'value', false])
+    if (a.type === 'bearer') out.push([`${id}/auth.token`, a, 'token', literal])
+    if (a.type === 'basic') out.push([`${id}/auth.password`, a, 'password', literal])
+    if (a.type === 'apikey') out.push([`${id}/auth.value`, a, 'value', literal])
   }
   for (const c of d.collections) auth(c.id, c.auth)
   for (const r of d.requests) {
     auth(r.id, r.auth)
-    for (const f of ['params', 'headers', 'fields'] as const) for (const x of r[f]) if (SECRET_NAME.test(x.key)) out.push([`${r.id}/${f}.${x.key}`, x, 'value', false])
+    for (const f of ['params', 'headers', 'fields'] as const) for (const x of r[f]) if (SECRET_NAME.test(x.key)) out.push([`${r.id}/${f}.${x.key}`, x, 'value', literal])
+    out.push([`${r.id}/handshake`, r, 'handshake', (text) => jsonSecrets(text).length > 0])
   }
-  for (const e of d.environments) for (const v of e.vars) if (v.secret) out.push([`${e.id}/${v.name}`, v, 'value', true])
+  for (const e of d.environments) for (const v of e.vars) if (v.secret) out.push([`${e.id}/${v.name}`, v, 'value', Boolean])
   return out
 }
-const held = (d: Doc): Place[] => places(d).filter(([, o, f, always]) => (always ? o[f] : literal(o[f])))
+const held = (d: Doc): Place[] => places(d).filter(([, o, f, secret]) => secret(o[f]))
 
 export const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v))
 

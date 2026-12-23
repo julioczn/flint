@@ -1,6 +1,6 @@
-// cURL ↔ request, and Postman v2.x collections / environments → workspace.
-import { newId, newRequest, kv, cleanFolder } from './model.mts'
-import type { Auth, Collection, Environment, KV, Req } from './model.mts'
+// cURL ↔ request. Files from other apps: import.mts.
+import { kv } from './model.mts'
+import type { Auth, KV, Req } from './model.mts'
 
 // --- cURL ------------------------------------------------------------------------------
 
@@ -153,62 +153,4 @@ export function toCurl(r: { method: string; url: string; headers: [string, strin
   if (r.fields) for (const f of r.fields) parts.push(f.file ? `-F ${q(`${f.key}=@${f.value}`)}` : `--form-string ${q(`${f.key}=${f.value}`)}`)
   else if (r.body) parts.push(`--data-raw ${q(r.body)}`)
   return parts.join(' \\\n  ')
-}
-
-// --- Postman ------------------------------------------------------------------------------
-
-function postmanAuth(a: any, or: Auth['type']): Auth {
-  if (!a?.type) return { type: or }
-  const src = a[a.type]
-  const get = (k: string): string => String((Array.isArray(src) ? src.find((x: any) => x.key === k)?.value : src?.[k]) ?? '')
-  if (a.type === 'bearer') return { type: 'bearer', token: get('token') }
-  if (a.type === 'basic') return { type: 'basic', user: get('username'), password: get('password') }
-  if (a.type === 'apikey') return { type: 'apikey', key: get('key'), value: get('value'), in: get('in') === 'query' ? 'query' : 'header' }
-  return { type: 'none' }
-}
-const rows = (l: any): KV[] => (Array.isArray(l) ? l : []).map((h) => kv(String(h.key ?? ''), String(h.value ?? ''), !h.disabled))
-
-export interface Imported { collections: Collection[]; requests: Req[]; environments: Environment[] }
-
-/** Throws when the JSON is neither a Postman collection nor an environment. */
-export function fromPostman(json: any): Imported {
-  if (Array.isArray(json?.values) && !json.item) {
-    return { collections: [], requests: [], environments: [{ id: newId(), name: String(json.name || 'Postman'), vars: json.values.map((v: any) => ({ name: String(v.key ?? ''), value: String(v.value ?? ''), ...(v.type === 'secret' && { secret: true }) })) }] }
-  }
-  if (!Array.isArray(json?.item)) throw new Error('not-postman')
-  const c: Collection = { id: newId(), name: String(json.info?.name || 'Postman'), auth: postmanAuth(json.auth, 'none') }
-  const requests: Req[] = []
-  const walk = (items: any[], folder: string, auth: Auth | null) => {
-    for (const it of items) {
-      if (Array.isArray(it.item)) {
-        walk(it.item, cleanFolder(`${folder}/${String(it.name || '').replace(/\//g, '-')}`), it.auth ? postmanAuth(it.auth, 'none') : auth)
-        continue
-      }
-      const r = typeof it.request === 'string' ? { url: it.request, method: 'GET' } : it.request
-      if (!r) continue
-      const raw = typeof r.url === 'string' ? r.url : r.url?.raw || ''
-      const split = splitUrl(raw)
-      // Path variables (/users/:id) become {{id}}.
-      for (const v of r.url?.variable || []) split.url = split.url.replace(new RegExp(`/:${String(v.key).replace(/\W/g, '\\$&')}(?=/|$)`), v.value ? `/${v.value}` : `/{{${v.key}}}`)
-      const req = newRequest({
-        name: String(it.name || raw), collection: c.id, folder, method: String(r.method || 'GET').toUpperCase(),
-        url: split.url, params: Array.isArray(r.url?.query) ? rows(r.url.query) : split.params,
-        headers: rows(r.header), auth: r.auth ? postmanAuth(r.auth, 'none') : auth || { type: 'inherit' },
-      })
-      const b = r.body
-      if (b?.mode === 'raw') {
-        const lang = b.options?.raw?.language
-        req.body = String(b.raw || '')
-        if (req.body) req.bodyType = lang === 'xml' ? 'xml' : lang === 'json' || /^\s*[{[]/.test(req.body) ? 'json' : 'text'
-      } else if (b?.mode === 'urlencoded') Object.assign(req, { bodyType: 'form', fields: rows(b.urlencoded) })
-      else if (b?.mode === 'formdata') {
-        req.bodyType = 'multipart'
-        req.fields = (b.formdata || []).map((f: any) => (f.type === 'file' ? { ...kv(String(f.key), String([f.src].flat()[0] || ''), !f.disabled), file: true } : rows([f])[0]))
-      } else if (b?.mode === 'graphql') Object.assign(req, { kind: 'graphql', query: String(b.graphql?.query || ''), variables: typeof b.graphql?.variables === 'string' ? b.graphql.variables : '' })
-      requests.push(req)
-    }
-  }
-  walk(json.item, '', null)
-  const vars = (Array.isArray(json.variable) ? json.variable : []).filter((v: any) => v.key)
-  return { collections: [c], requests, environments: vars.length ? [{ id: newId(), name: c.name, vars: vars.map((v: any) => ({ name: String(v.key), value: String(v.value ?? '') })) }] : [] }
 }

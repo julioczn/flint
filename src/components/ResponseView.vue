@@ -38,18 +38,18 @@ async function save() {
 }
 
 // --- WebSocket log and live streams: follow the end unless scrolled up ---
-const log = computed(() => (r.value.kind === 'ws' ? wsOf(r.value.id) : null))
+const log = computed(() => (r.value.kind === 'ws' || r.value.kind === 'socketio' ? wsOf(r.value.id) : null))
 const list = ref<HTMLElement | null>(null)
 let stick = true
 const onScroll = () => { const el = list.value!; stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40 }
 watch(() => [log.value?.log.length, running.value?.live.length], () => nextTick(() => { if (stick && list.value) list.value.scrollTop = list.value.scrollHeight }))
-const ICON = { in: 'arrowDown', out: 'arrowUp', open: 'check', close: 'close', error: 'alert' }
+const ICON = { in: 'arrowDown', out: 'arrowUp', open: 'check', close: 'close', error: 'alert', ack: 'check', retry: 'refresh' }
 const hour = (at: number) => new Date(at).toLocaleTimeString('pt-BR')
 </script>
 
 <template>
   <div class="res">
-    <!-- WebSocket -->
+    <!-- WebSocket and Socket.IO -->
     <template v-if="log">
       <div class="status">
         <span class="dot" :class="{ on: log.state === 'open' }" />
@@ -60,7 +60,8 @@ const hour = (at: number) => new Date(at).toLocaleTimeString('pt-BR')
       <div v-if="log.log.length" ref="list" class="log" @scroll="onScroll">
         <div v-for="(e, i) in log.log" :key="i" class="msg" :class="e.type">
           <Icon :name="ICON[e.type]" :size="12" /><span class="at">{{ hour(e.at) }}</span>
-          <pre>{{ e.type === 'open' ? t('Conectado a {url}', { url: e.text }) : e.type === 'close' ? t('Conexão fechada ({code})', { code: e.text }) : e.text }}</pre>
+          <span v-if="e.event !== undefined" class="event">{{ e.type === 'ack' ? t('resposta de {event}', { event: e.event }) : e.event }}</span>
+          <pre>{{ e.type === 'open' ? t('Conectado a {url}', { url: e.text }) : e.type === 'close' ? t('Conexão fechada ({code})', { code: e.text }) : e.type === 'retry' ? t('Conexão perdida ({reason}). Reconectando…', { reason: e.text }) : e.text }}</pre>
         </div>
       </div>
       <div v-else class="empty"><Icon name="transfer" :size="26" />{{ t('As mensagens aparecem aqui') }}</div>
@@ -138,9 +139,10 @@ const hour = (at: number) => new Date(at).toLocaleTimeString('pt-BR')
 .msg { display: flex; align-items: flex-start; gap: 10px; padding: 6px 14px; border-bottom: 1px solid var(--line); color: var(--fg-3); }
 .msg .icon { margin-top: 3px; }
 .msg pre { flex: 1; min-width: 0; margin: 0; font: 12px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; }
-.msg.in pre { color: var(--fg); }
+.msg.in pre, .msg.ack pre { color: var(--fg); }
 .msg.out { background: var(--sel); }
 .msg.error { border-left: 3px solid var(--fg); color: var(--fg); }
+.event { flex: none; max-width: 40%; padding: 1px 7px; border-radius: 4px; background: var(--surface-5); color: var(--fg); font: 700 11px/1.5 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 .at { color: var(--fg-4); font: 11px/1.7 var(--mono); }
 .dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--fg-3); }
 .dot.on { background: var(--fg); }

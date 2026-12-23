@@ -35,9 +35,15 @@ export interface RunResult {
 
 export interface HistoryEntry { id: string; at: number; source: string; requestId: string; name: string; kind: Kind; method: string; url: string; status: number | null; statusText: string; ok: boolean; ms: number }
 
+/** Something that can be imported: a collection with its environments, or an environment alone. */
+export interface ImportItem { id: string; name: string; /** null: only known after downloading it */ requests: number | null; environments: number; /** There is already one with this name here. */ exists: boolean }
+/** detail: where it was found. account: its data is not on this computer. */
+export interface ImportSource { app: string; detail: string; items: ImportItem[]; account?: boolean; error?: string }
+export interface ImportResult { requests: number; environments: number; first: string | null; notes: string[] }
+
 export interface GrpcMethod { path: string; type: 'unary' | 'server' | 'client' | 'bidi'; template: string }
 
-export interface WsEvent { id: string; type: 'open' | 'in' | 'out' | 'close' | 'error'; text: string; at: number }
+export interface WsEvent { id: string; type: 'open' | 'in' | 'out' | 'close' | 'error' | 'ack' | 'retry'; text: string; /** Socket.IO event name */ event?: string; at: number }
 
 export interface WorkspaceState { doc: Doc; activeEnv: string | null }
 

@@ -5,7 +5,7 @@
 <h1 align="center">Flint</h1>
 
 <p align="center">
-  A free, open-source API client for HTTP, GraphQL, JSON-RPC, gRPC and WebSocket.<br>
+  A free, open-source API client for HTTP, GraphQL, JSON-RPC, gRPC, WebSocket and Socket.IO.<br>
   One request at a time, with an AI assistant and an MCP server. Sibling of <a href="https://github.com/julioczn/graphite">Graphite</a>.
 </p>
 
@@ -79,8 +79,11 @@ If Electron's binary is missing after the install, run `node node_modules/electr
 - **HTTP**: JSON, forms, files, XML; auth inherited from the collection; live event streams.
 - **GraphQL** with autocomplete from the server's schema, **JSON-RPC**, and **WebSocket**.
 - **gRPC** from server reflection or `.proto` files, all streaming modes, with an example message filled in.
+- **Socket.IO** (servers 3 and 4): events with acks, namespaces, handshake auth and automatic reconnection.
 - **Environments**: `{{variables}}` in any field, and values captured from a response (`data.token`).
-- **Import** by pasting a cURL command in the URL field, or from Postman files.
+- **Import** what Insomnia, Bruno, Yaak and Thunder Client keep on your computer (found automatically), your Postman
+  account, or files: Postman, Insomnia, Bruno, Yaak, Hoppscotch, Thunder Client, OpenAPI/Swagger, HAR and `.http`.
+  Paste a cURL command in the URL field. Scripts and tests are not imported.
 
 ## GitHub sync
 

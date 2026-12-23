@@ -67,6 +67,8 @@ const P: Record<string, string> = {
   activity: 'M3 12h4l3-8 4 16 3-8h4',
   lock: 'M5 11h14v10H5zM8 11V7a4 4 0 018 0v4',
   wand: 'M15 4V2M15 10V8M11 6h2M17 6h2M4 20L14 10M18 3l1 1M21 9l-1-1M12 3l-1 1',
+  splitSide: 'M3 5a1 1 0 011-1h16a1 1 0 011 1v14a1 1 0 01-1 1H4a1 1 0 01-1-1zM12 4v16',
+  splitBelow: 'M3 5a1 1 0 011-1h16a1 1 0 011 1v14a1 1 0 01-1 1H4a1 1 0 01-1-1zM3 12h18',
   compare: 'M8 3v18M16 3v18M4 7h4M16 7h4M4 12h4M16 17h4M4 17h4',
   import: 'M12 3v12M7 10l5 5 5-5M4 15v5h16v-5',
   chart: 'M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3M20 16V6',

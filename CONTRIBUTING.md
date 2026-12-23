@@ -17,7 +17,7 @@ npm install
 FLINT_PROFILE_DIR=/tmp/flint-dev npm run dev
 ```
 
-`FLINT_PROFILE_DIR` keeps your real collections out of it. `FLINT_GITHUB_API` points the sync at another GitHub API.
+`FLINT_PROFILE_DIR` keeps your real collections out of it. `FLINT_GITHUB_API` points the sync at another GitHub API, and `FLINT_POSTMAN_API` the import at another Postman API.
 If Electron's binary is missing after the install, run `node node_modules/electron/install.js`.
 
 ## How the code is organized

@@ -13,7 +13,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parse } from 'graphql'
-import { cleanRequest, clone, emptyDoc, kv, newId, publicDoc, secretsOf } from '../../shared/model.mts'
+import { cleanRequest, clone, emptyDoc, jsonSecrets, kv, newId, publicDoc, secretsOf } from '../../shared/model.mts'
 import type { Req, Variable } from '../../shared/model.mts'
 import type { RunResult } from '../../shared/bridge.mts'
 import { t } from '../../shared/i18n.mts'
@@ -24,6 +24,7 @@ import type { Safe } from '../lib/secret.cts'
 import { prepare } from '../net/run.cts'
 import type { Prepared, Runner } from '../net/run.cts'
 import { wsExchange } from '../net/ws.cts'
+import { ioExchange } from '../net/socketio.cts'
 
 const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000
 const MAX_RESULT_CHARS = 40000
@@ -31,7 +32,7 @@ const MAX_RESULT_CHARS = 40000
 // --- tool definitions (JSON Schema; MCP and the assistant both use these) ---
 
 export interface ToolProperty {
-  type: 'string' | 'integer' | 'object'
+  type: 'string' | 'integer' | 'boolean' | 'object'
   description?: string
   enum?: string[]
   minimum?: number
@@ -70,15 +71,19 @@ interface Approval { resolve(d: Decision): void; timer: NodeJS.Timeout; request:
 
 const map = (description: string): ToolProperty => ({ type: 'object', description, additionalProperties: { type: 'string' } })
 const REQUEST_FIELDS: Record<string, ToolProperty> = {
-  kind: { type: 'string', enum: ['http', 'graphql', 'jsonrpc', 'grpc', 'ws'], description: 'Protocol (default http)' },
+  kind: { type: 'string', enum: ['http', 'graphql', 'jsonrpc', 'grpc', 'ws', 'socketio'], description: 'Protocol (default http)' },
   method: { type: 'string', description: 'HTTP method (kind http only; default GET)' },
   url: { type: 'string', description: 'URL; may use {{variables}} from the active environment. gRPC: grpc://host:port or grpcs://host' },
   params: map('Query string parameters (name → value)'),
   headers: map('Headers, or gRPC metadata (name → value). Use {{variables}} for credentials, e.g. {"Authorization": "Bearer {{token}}"}'),
-  body: { type: 'string', description: 'HTTP body (JSON is detected) · JSON-RPC params (JSON) · gRPC message (JSON, or a JSON array when the client streams) · WebSocket message' },
+  body: { type: 'string', description: 'HTTP body (JSON is detected) · JSON-RPC params (JSON) · gRPC message (JSON, or a JSON array when the client streams) · WebSocket message · Socket.IO arguments (JSON; an array sends one argument per item)' },
   query: { type: 'string', description: 'GraphQL document (kind graphql)' },
   variables: { type: 'string', description: 'GraphQL variables, as JSON (kind graphql)' },
-  rpc_method: { type: 'string', description: 'JSON-RPC method, or gRPC "package.Service/Method"' },
+  rpc_method: { type: 'string', description: 'JSON-RPC method, gRPC "package.Service/Method", or Socket.IO event name' },
+  handshake: { type: 'string', description: 'Socket.IO: JSON object for socket.handshake.auth. Use {{variables}} for credentials' },
+  socket_path: { type: 'string', description: 'Socket.IO: where the server listens (default /socket.io). The path in the URL is the namespace.' },
+  ack: { type: 'boolean', description: 'Socket.IO: ask the server to acknowledge the event' },
+  description: { type: 'string', description: 'What the request is for, for people and agents (saved with it)' },
   proto: { type: 'string', description: 'gRPC: a .proto file of the workspace, by path. If omitted, server reflection is used.' },
 }
 
@@ -154,6 +159,7 @@ function validate(tool: ToolDef, input: unknown): string | null {
     if (v === null || v === undefined) continue
     if (p.type === 'string' && typeof v !== 'string') return `${k} must be a string`
     if (p.type === 'integer' && !Number.isInteger(v)) return `${k} must be an integer`
+    if (p.type === 'boolean' && typeof v !== 'boolean') return `${k} must be true or false`
     if (p.type === 'object' && (typeof v !== 'object' || Array.isArray(v) || Object.values(v).some((x) => typeof x !== 'string'))) return `${k} must be an object of strings`
     if (p.enum && !p.enum.includes(v as string)) return `${k} must be one of ${p.enum.join(', ')}`
   }
@@ -302,6 +308,7 @@ export class AiHub extends EventEmitter {
     const values = new Set<string>()
     const doc = this.store.doc
     for (const v of Object.values(secretsOf(doc))) values.add(v.replace(/^(Bearer|Basic|Token)\s+/i, ''))
+    for (const r of doc.requests) for (const v of jsonSecrets(r.handshake)) values.add(v)
     // Basic credentials travel as base64(user:password).
     for (const [r, c] of [...doc.requests.map((x) => [x.auth, x.collection] as const), ...doc.collections.map((x) => [x.auth, ''] as const)]) {
       if (r.type !== 'basic' || !r.password) continue
@@ -362,8 +369,9 @@ export class AiHub extends EventEmitter {
   private build(base: Req | null, i: ToolInput): Req {
     const r: any = base ? clone(base) : { id: newId(), auth: { type: 'inherit' } }
     if (i.kind) r.kind = i.kind
-    for (const [from, to] of [['method', 'method'], ['url', 'url'], ['query', 'query'], ['variables', 'variables'], ['rpc_method', 'rpcMethod'], ['proto', 'proto'], ['name', 'name'], ['folder', 'folder']]) if (typeof i[from] === 'string') r[to] = i[from]
+    for (const [from, to] of [['method', 'method'], ['url', 'url'], ['query', 'query'], ['variables', 'variables'], ['rpc_method', 'rpcMethod'], ['proto', 'proto'], ['description', 'description'], ['handshake', 'handshake'], ['socket_path', 'socketPath'], ['name', 'name'], ['folder', 'folder']]) if (typeof i[from] === 'string') r[to] = i[from]
     for (const k of ['params', 'headers']) if (i[k]) r[k] = Object.entries(i[k] as Record<string, string>).map(([a, b]) => kv(a, b))
+    if (typeof i.ack === 'boolean') r.ack = i.ack
     if (typeof i.body === 'string') {
       r.body = i.body
       if ((r.kind || 'http') === 'http') r.bodyType = !i.body ? 'none' : /^\s*[{[]/.test(i.body) ? 'json' : base && !['none', 'form', 'multipart'].includes(base.bodyType) ? base.bodyType : 'text'
@@ -379,6 +387,7 @@ export class AiHub extends EventEmitter {
     if (r.kind === 'graphql' && !onlyQueries(r.query)) change = t('mutation ou subscription GraphQL')
     if (r.kind === 'jsonrpc' || r.kind === 'grpc') change = t('uma chamada RPC pode alterar dados no servidor')
     if (r.kind === 'ws') change = t('uma mensagem WebSocket pode alterar dados no servidor')
+    if (r.kind === 'socketio') change = t('um evento Socket.IO pode alterar dados no servidor')
     if (p.fields?.some((f) => f.file)) change = t('envia um arquivo deste computador')
     const own = secretsOf({ ...emptyDoc(), requests: [r], collections: this.store.doc.collections.filter((c) => c.id === r.collection) })
     const secret = (p.secrets.length || Object.keys(own).length) && !this.store.trusted.has(p.origin) ? t('leva um segredo para {origin}, um servidor que você ainda não usou', { origin: p.origin }) : null
@@ -389,7 +398,7 @@ export class AiHub extends EventEmitter {
   private async clear(p: Prepared, ctx: ToolContext, entry: ActivityEntry): Promise<string | null> {
     const { change, secret } = this.reasons(p)
     const source = ctx.source || t('Agente')
-    const label = p.req.kind === 'http' ? p.method : p.req.kind === 'grpc' ? p.method : p.req.kind === 'jsonrpc' ? this.rpcName(p) : p.req.kind
+    const label = p.req.kind === 'http' ? p.method : p.req.kind === 'grpc' ? p.method : p.req.kind === 'socketio' ? `Socket.IO ${p.method}`.trim() : p.req.kind === 'jsonrpc' ? this.rpcName(p) : p.req.kind
     const file = p.fields?.some((f) => f.file)
     const key = `${source}|${p.origin}|${label}`
     if ((!change || (this.allowed.has(key) && !file)) && !secret) return null
@@ -455,6 +464,10 @@ export class AiHub extends EventEmitter {
     if (req.kind === 'ws') {
       const got = await wsExchange(this.runner.wsTarget(p), p.body, 4000)
       return got.length ? `${got.length} message(s) received:\n${got.join('\n')}` : 'Sent. No message came back in 4 seconds.'
+    }
+    if (req.kind === 'socketio') {
+      const got = await ioExchange(this.runner.ioTarget(p), this.runner.ioMessage(p), 4000)
+      return got.length ? `${got.length} event(s) received:\n${got.join('\n')}` : 'Connected. No event came back in 4 seconds.'
     }
     const r = await this.runner.run(p, { runId: crypto.randomUUID(), source: ctx.source || t('Agente'), signal: ctx.signal })
     this.history.add(req, r)
@@ -534,7 +547,7 @@ const clip = (s: string) => (s.length > MAX_RESULT_CHARS ? s.slice(0, MAX_RESULT
 function describeSend(p: Prepared): string {
   const head = p.headers.map(([k, v]) => `${k}: ${v}`).join('\n')
   const body = p.fields ? p.fields.map((f) => `${f.key} = ${f.file ? '@' : ''}${f.value}`).join('\n') : p.body
-  return [head, body].filter(Boolean).join('\n\n')
+  return [head, p.handshake && `handshake: ${p.handshake}`, body].filter(Boolean).join('\n\n')
 }
 
 function formatResult(r: RunResult): string {

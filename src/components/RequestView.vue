@@ -19,7 +19,7 @@ const count = (l: KV[]) => { const n = l.filter((x) => x.on && x.key).length; re
 const http = computed(() => ['http', 'graphql', 'jsonrpc'].includes(r.value.kind))
 const ws = computed(() => wsOf(r.value.id))
 const sending = computed(() => store.running?.requestId === r.value.id)
-const URLS: Record<Kind, string> = { http: 'https://api.exemplo.com/users', graphql: 'https://api.exemplo.com/graphql', jsonrpc: 'https://api.exemplo.com/rpc', grpc: 'grpc://localhost:50051', ws: 'wss://api.exemplo.com/socket' }
+const URLS: Record<Kind, string> = { http: 'https://api.exemplo.com/users', graphql: 'https://api.exemplo.com/graphql', jsonrpc: 'https://api.exemplo.com/rpc', grpc: 'grpc://localhost:50051', ws: 'wss://api.exemplo.com/socket', socketio: t('https://api.exemplo.com/namespace') }
 const BODIES: { id: BodyType; label: string }[] = [
   { id: 'none', label: t('Nenhum') }, { id: 'json', label: 'JSON' }, { id: 'form', label: t('Formulário') }, { id: 'multipart', label: t('Multipart (arquivos)') }, { id: 'xml', label: 'XML' }, { id: 'text', label: t('Texto') },
 ]
@@ -53,7 +53,7 @@ function onUrlBlur() {
 // The scheme says the protocol.
 watch(() => r.value.url, (u) => {
   const kind = /^wss?:\/\//i.test(u) ? 'ws' : /^grpcs?:\/\//i.test(u) ? 'grpc' : null
-  if (kind) r.value.kind = kind
+  if (kind && !(kind === 'ws' && r.value.kind === 'socketio')) r.value.kind = kind
 })
 
 const body = computed({ get: () => r.value.body, set: (v) => { r.value.body = v } })
@@ -106,21 +106,25 @@ async function curl() {
 }
 
 // --- tabs: what is sent comes first; each request remembers the one it was on ---
+const HANDSHAKE = '{ "token": "{{token}}" }'
 const DOT = '•'
-const optionsChanged = computed(() => r.value.timeout !== 30 || !r.value.redirects || !r.value.verifyTls)
+const live = computed(() => r.value.kind === 'ws' || r.value.kind === 'socketio')
+const optionsChanged = computed(() => (r.value.kind === 'socketio' && !!r.value.socketPath) || r.value.timeout !== 30 || !r.value.redirects || !r.value.verifyTls)
 const tabs = computed<TabItem[]>(() => {
   const { kind } = r.value
   const params = { id: 'params', label: t('Parâmetros'), note: count(r.value.params) }
   const main: TabItem[] =
     kind === 'http' ? [params, { id: 'body', label: t('Corpo'), note: r.value.bodyType === 'none' ? '' : DOT }]
     : kind === 'graphql' ? [{ id: 'body', label: 'Query' }, { id: 'variables', label: t('Variáveis'), note: r.value.variables.trim() ? DOT : '' }]
-    : [{ id: 'body', label: kind === 'jsonrpc' ? t('Chamada') : t('Mensagem') }]
+    : [{ id: 'body', label: kind === 'jsonrpc' ? t('Chamada') : kind === 'socketio' ? t('Evento') : t('Mensagem') }]
   return [
     ...main,
+    ...(kind === 'socketio' ? [{ id: 'handshake', label: 'Handshake', note: r.value.handshake.trim() ? DOT : '' }] : []),
     { id: 'headers', label: kind === 'grpc' ? 'Metadata' : 'Headers', note: count(r.value.headers) },
     { id: 'auth', label: t('Autenticação'), note: (r.value.auth.type === 'inherit' ? inheritedAuth.value : r.value.auth).type === 'none' ? '' : DOT },
     ...(kind === 'http' || kind === 'grpc' ? [] : [params]),
-    ...(kind === 'ws' ? [] : [{ id: 'captures', label: t('Capturar'), note: count(r.value.captures) }]),
+    ...(live.value ? [] : [{ id: 'captures', label: t('Capturar'), note: count(r.value.captures) }]),
+    { id: 'description', label: t('Descrição'), note: r.value.description.trim() ? DOT : '' },
     { id: 'options', label: t('Opções'), note: optionsChanged.value ? DOT : '' },
   ]
 })
@@ -146,7 +150,7 @@ watch(() => r.value.id, () => { picked[r.value.id] ||= tab.value }, { immediate:
         </select>
         <VarInput :key="r.id" v-model="r.url" :placeholder="r.kind === 'http' ? t('Cole uma URL ou um comando cURL') : URLS[r.kind]" label="URL" @paste="onPaste" @blur="onUrlBlur" />
       </div>
-      <template v-if="r.kind === 'ws'">
+      <template v-if="live">
         <button class="btn" :class="{ primary: ws.state === 'closed' }" @click="wsToggle">{{ ws.state === 'open' ? t('Desconectar') : ws.state === 'opening' ? t('Conectando…') : t('Conectar') }}</button>
         <button v-if="ws.state === 'open'" class="btn primary" :title="`${mod}Enter`" @click="send"><Icon name="send" :size="13" /> {{ t('Enviar') }}</button>
       </template>
@@ -206,12 +210,27 @@ watch(() => r.value.id, () => { picked[r.value.id] ||= tab.value }, { immediate:
           <div class="ed"><CodeEditor v-model="body" lang="json" placeholder="{ }" /></div>
         </template>
 
+        <template v-else-if="r.kind === 'socketio'">
+          <div class="tools">
+            <div class="input line"><VarInput v-model="r.rpcMethod" :placeholder="t('Nome do evento, ex.: chat:message')" :label="t('Nome do evento')" /></div>
+            <label class="check" :title="t('Pede ao servidor uma resposta para este evento')"><input v-model="r.ack" type="checkbox" /> {{ t('Pedir resposta (ack)') }}</label>
+            <button class="btn ghost sm" @click="format('body')"><Icon name="format" :size="12" /> {{ t('Formatar') }}</button>
+          </div>
+          <div class="ed"><CodeEditor v-model="body" lang="json" placeholder="{ }" /></div>
+          <div class="hint">{{ t('Uma lista envia um argumento por item: ["sala", { "id": 1 }]') }}</div>
+        </template>
+
         <div v-else class="ed"><CodeEditor v-model="body" :lang="/^\s*[{[]/.test(body) ? 'json' : 'text'" /></div>
       </template>
 
       <template v-else-if="tab === 'variables'">
         <div class="tools"><span class="grow" /><button class="btn ghost sm" @click="format('variables')"><Icon name="format" :size="12" /> {{ t('Formatar') }}</button></div>
         <div class="ed"><CodeEditor v-model="r.variables" lang="json" placeholder="{ }" /></div>
+      </template>
+
+      <template v-else-if="tab === 'handshake'">
+        <div class="hint">{{ t('O servidor lê em socket.handshake.auth. Vale a partir da próxima conexão.') }}</div>
+        <div class="ed"><CodeEditor v-model="r.handshake" lang="json" :placeholder="HANDSHAKE" /></div>
       </template>
 
       <KvTable v-else-if="tab === 'params'" :rows="r.params" />
@@ -224,8 +243,10 @@ watch(() => r.value.id, () => { picked[r.value.id] ||= tab.value }, { immediate:
         <KvTable :rows="r.captures" :key-label="t('Variável, ex.: token')" :value-label="t('Caminho no JSON, ex.: data.token')" />
         <div class="hint">{{ t('Depois de cada envio com sucesso, o valor vai para a variável no ambiente ativo.') }}</div>
       </template>
+      <textarea v-else-if="tab === 'description'" v-model="r.description" class="input desc" :placeholder="t('Para que serve, o que espera, o que devolve…')" :aria-label="t('Descrição')" />
       <div v-else class="opts">
         <label class="check">{{ t('Tempo limite') }} <input v-model.number="r.timeout" class="input num" type="number" min="1" max="600" /> s</label>
+        <label v-if="r.kind === 'socketio'" class="check">{{ t('Caminho no servidor') }} <input v-model="r.socketPath" class="input path" placeholder="/socket.io" spellcheck="false" /></label>
         <label v-if="http" class="check"><input v-model="r.redirects" type="checkbox" /> {{ t('Seguir redirecionamentos') }}</label>
         <label class="check"><input v-model="r.verifyTls" type="checkbox" /> {{ t('Verificar TLS') }}</label>
         <button v-if="http" class="btn sm" @click="curl"><Icon name="copy" :size="12" /> {{ t('Copiar como cURL') }}</button>
@@ -254,5 +275,7 @@ watch(() => r.value.id, () => { picked[r.value.id] ||= tab.value }, { immediate:
 .proto { flex: none; width: 190px; }
 .hint { color: var(--fg-4); font-size: 12px; }
 .opts { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 4px 0; }
+.pane > .desc { flex: 1; min-height: 90px; padding: 10px 12px; line-height: 1.6; resize: none; }
+.path { width: 200px; height: 26px; }
 .num { width: 64px; height: 26px; }
 </style>

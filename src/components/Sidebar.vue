@@ -106,7 +106,7 @@ function openMenu(e: MouseEvent, row: Row) {
     items = [
       { label: t('Renomear'), icon: 'edit', hint: t('pasta/nome move'), run: () => edit(r.id, r.name) },
       { label: t('Duplicar'), icon: 'copy', run: () => createRequest({ ...clone(r), id: newId(), name: t('{name} (cópia)', { name: r.name }) }) },
-      !['grpc', 'ws'].includes(r.kind) && { label: t('Copiar como cURL'), icon: 'code', run: async () => { const c = await attempt(call<string>('curl', r)); if (c) copy(c) } },
+      !['grpc', 'ws', 'socketio'].includes(r.kind) && { label: t('Copiar como cURL'), icon: 'code', run: async () => { const c = await attempt(call<string>('curl', r)); if (c) copy(c) } },
       { sep: true },
       { label: t('Excluir'), icon: 'trash', danger: true, run: () => deleteRequests([r.id]) },
     ]
@@ -140,7 +140,7 @@ function openMenu(e: MouseEvent, row: Row) {
   <div class="sb">
     <div class="head">
       <span class="label">Collections</span>
-      <button class="btn ghost icon sm" :title="t('Importar cURL ou Postman')" @click="store.dialog = { type: 'import' }"><Icon name="import" :size="14" /></button>
+      <button class="btn ghost icon sm" :title="t('Importar')" @click="store.dialog = { type: 'import' }"><Icon name="import" :size="14" /></button>
       <button class="btn ghost icon sm" :title="t('Nova collection')" @click="newCollection"><Icon name="folder" :size="14" /></button>
       <button class="btn ghost icon sm" :title="`${t('Nova requisição')} (${mod}N)`" @click="createRequest({}, { rename: true })"><Icon name="plus" :size="15" /></button>
     </div>

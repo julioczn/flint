@@ -5,7 +5,7 @@
 <h1 align="center">Flint</h1>
 
 <p align="center">
-  Cliente de API gratuito e aberto para HTTP, GraphQL, JSON-RPC, gRPC e WebSocket.<br>
+  Cliente de API gratuito e aberto para HTTP, GraphQL, JSON-RPC, gRPC, WebSocket e Socket.IO.<br>
   Uma requisição por vez, com assistente de AI e servidor MCP. Irmão do <a href="https://github.com/julioczn/graphite">Graphite</a>.
 </p>
 
@@ -54,11 +54,15 @@ Se o `npm install` não baixar o Electron, rode `node node_modules/electron/inst
 - O seletor à esquerda da URL escolhe o método HTTP ou o protocolo. `ws://` e `grpc://` trocam sozinhos.
 - Tudo é salvo enquanto você digita. **⌘K** vai para qualquer requisição ou ambiente; **⌘[** e **⌘]** voltam e avançam.
 - Ao renomear, `pasta/nome` move a requisição para a pasta. Também dá para arrastar.
-- Importa cURL e arquivos do Postman (collection v2 e ambiente).
+- Importa o que o Insomnia, o Bruno, o Yaak e o Thunder Client guardam no computador (acha sozinho), a sua conta do
+  Postman ou arquivos: Postman, Insomnia, Bruno, Yaak, Hoppscotch, Thunder Client, OpenAPI/Swagger, HAR e `.http`.
+  Scripts e testes não são importados.
 
 **Variáveis**: `{{nome}}` em qualquer campo, com o valor do ambiente ativo. Prontas: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoDate}}`, `{{$randomInt}}`. Em "Capturar", um caminho como `data.token` vira variável depois de cada envio com sucesso.
 
 **GraphQL**: "Buscar schema" liga o autocomplete. **gRPC**: os métodos vêm da reflection do servidor ou de um `.proto`; uma lista JSON envia várias mensagens.
+
+**Socket.IO** (servidores 3 e 4): o caminho da URL é o namespace, o token vai na aba Handshake e uma lista JSON envia vários argumentos.
 
 ## GitHub
 

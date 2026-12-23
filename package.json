@@ -1,13 +1,13 @@
 {
   "name": "flint",
-  "version": "0.1.0",
-  "description": "Simple desktop client for HTTP, GraphQL, JSON-RPC, gRPC and WebSocket, with an AI assistant, an MCP server and GitHub sync.",
+  "version": "0.2.0",
+  "description": "Simple desktop client for HTTP, GraphQL, JSON-RPC, gRPC, WebSocket and Socket.IO, with an AI assistant, an MCP server and GitHub sync.",
   "main": "out/electron/main.cjs",
   "scripts": {
     "dev": "tsc -p tsconfig.node.json && concurrently -k -n tsc,vite,electron \"tsc -p tsconfig.node.json --watch --preserveWatchOutput\" \"vite\" \"wait-on tcp:5198 && VITE_DEV_SERVER_URL=http://localhost:5198 electron .\"",
     "build": "tsc -p tsconfig.node.json && vite build",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && vue-tsc -p tsconfig.app.json && tsc -p tsconfig.tools.json",
-    "test": "tsc -p tsconfig.node.json && node --test test/*.test.mjs",
+    "test": "tsc -p tsconfig.node.json && node --test --test-timeout=30000 test/*.test.mjs",
     "start": "npm run build && electron .",
     "dist:mac": "npm run build && electron-builder --mac dmg zip --arm64 --x64",
     "dist:linux": "npm run build && electron-builder --linux AppImage deb rpm pacman --x64",
@@ -78,8 +78,8 @@
       "artifactName": "Flint-${version}.${ext}",
       "executableName": "flint",
       "maintainer": "Julio Zimmermann <julioczn@users.noreply.github.com>",
-      "synopsis": "API client for HTTP, GraphQL, JSON-RPC, gRPC and WebSocket",
-      "description": "Simple desktop client for HTTP, GraphQL, JSON-RPC, gRPC and WebSocket, with an AI assistant, an MCP server and GitHub sync."
+      "synopsis": "API client for HTTP, GraphQL, JSON-RPC, gRPC, WebSocket and Socket.IO",
+      "description": "Simple desktop client for HTTP, GraphQL, JSON-RPC, gRPC, WebSocket and Socket.IO, with an AI assistant, an MCP server and GitHub sync."
     },
     "dmg": {
       "artifactName": "Flint-${version}-${arch}.${ext}"
@@ -181,6 +181,7 @@
     "concurrently": "^10.1.0",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
+    "socket.io": "^4.8.4",
     "typescript": "~6.0.3",
     "vite": "^8.4.5",
     "vue": "^3.5.48",
@@ -194,6 +195,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "graphql": "^17.1.0",
     "protobufjs": "^8.8.1",
+    "socket.io-client": "^4.8.4",
     "ws": "^8.23.4",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
