@@ -13,6 +13,26 @@
     "dist:linux": "npm run build && electron-builder --linux AppImage deb --x64"
   },
   "author": "Julio Zimmermann",
+  "homepage": "https://github.com/julioczn/flint",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/julioczn/flint.git"
+  },
+  "bugs": {
+    "url": "https://github.com/julioczn/flint/issues"
+  },
+  "keywords": [
+    "api-client",
+    "http",
+    "graphql",
+    "grpc",
+    "json-rpc",
+    "websocket",
+    "electron",
+    "vue",
+    "mcp",
+    "ai"
+  ],
   "license": "MIT",
   "type": "commonjs",
   "engines": {
@@ -34,7 +54,12 @@
     },
     "mac": {
       "category": "public.app-category.developer-tools",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "artifactName": "Flint-${version}-${arch}.${ext}",
+      "darkModeSupport": true,
+      "hardenedRuntime": false,
+      "notarize": false,
+      "identity": "-"
     },
     "linux": {
       "category": "Development",

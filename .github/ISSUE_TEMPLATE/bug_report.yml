@@ -1,0 +1,42 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead? Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Create a request …
+        2. Send …
+        3. See …
+  - type: input
+    id: version
+    attributes:
+      label: Flint version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [macOS (Apple Silicon), macOS (Intel), Linux, Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Protocol
+      multiple: true
+      options: [HTTP, GraphQL, JSON-RPC, gRPC, WebSocket, Not protocol related]
+  - type: markdown
+    attributes:
+      value: "⚠️ Don't paste passwords, API keys, MCP tokens or private data. For security problems use [private reporting](https://github.com/julioczn/flint/security/advisories/new) instead."

@@ -1,46 +1,74 @@
-# Flint
+<p align="center">
+  <img src="docs/assets/icon.svg" width="88" height="88" alt="Flint logo">
+</p>
 
-Cliente de API para desktop: HTTP, GraphQL, JSON-RPC, gRPC e WebSocket. Irmão do Graphite, com a mesma cara e a mesma ideia de agente e MCP. Uma requisição por vez na tela, sem tabs.
+<h1 align="center">Flint</h1>
+
+<p align="center">
+  A free, open-source API client for HTTP, GraphQL, JSON-RPC, gRPC and WebSocket.<br>
+  One request at a time, no tabs, with an AI assistant and an MCP server. Sibling of <a href="https://github.com/julioczn/graphite">Graphite</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/julioczn/flint/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/julioczn/flint/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-555"></a>
+</p>
+
+<p align="center"><a href="README.pt-BR.md">Português</a></p>
+
+![Flint](docs/assets/screenshots/http.png)
+
+> The interface is in Brazilian Portuguese only, for now.
+
+## Run it
+
+There are no downloads yet: build it from source with Node.js 22.18+.
 
 ```sh
+git clone https://github.com/julioczn/flint.git && cd flint
 npm install
-npm start        # compila e abre
-npm run dev      # com recarga automática
-npm test         # testes, sem rede externa
-npm run dist:mac # instalador em release/
+npm start         # builds and opens
+npm run dev       # hot reload
+npm test          # no external network needed
+npm run dist:mac  # .dmg and .zip in release/
 ```
 
-Se o `npm install` não baixar o Electron, rode `node node_modules/electron/install.js`.
+If Electron's binary is missing after the install, run `node node_modules/electron/install.js`.
 
-## Usar
+## Features
 
-- **⌘N** cria uma requisição. Cole uma URL ou um comando cURL no campo de endereço. **⌘Enter** envia.
-- O seletor à esquerda da URL escolhe o método HTTP ou o protocolo. `ws://` e `grpc://` trocam sozinhos.
-- Tudo é salvo enquanto você digita. **⌘K** vai para qualquer requisição ou ambiente; **⌘[** e **⌘]** voltam e avançam.
-- Ao renomear, `pasta/nome` move a requisição para a pasta. Também dá para arrastar.
-- Importa cURL e arquivos do Postman (collection v2 e ambiente).
+- **No tabs**: one request on screen, its parts stacked in collapsible sections. `⌘K` jumps to any request or environment,
+  `⌘[` goes back, `⌘Enter` sends, and everything saves itself.
+- **HTTP**: JSON, forms, files, XML; auth inherited from the collection; live event streams.
+- **GraphQL** with autocomplete from the server's schema, **JSON-RPC**, and **WebSocket**.
+- **gRPC** from server reflection or `.proto` files, all streaming modes, with an example message filled in.
+- **Environments**: `{{variables}}` in any field, and values captured from a response (`data.token`).
+- **Import** by pasting a cURL command in the URL field, or from Postman files.
 
-**Variáveis**: `{{nome}}` em qualquer campo, com o valor do ambiente ativo. Prontas: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoDate}}`, `{{$randomInt}}`. Em "Guardar da resposta", um caminho como `data.token` vira variável depois de cada envio com sucesso.
+## GitHub sync
 
-**GraphQL**: "Buscar schema" liga o autocomplete. **gRPC**: os métodos vêm da reflection do servidor ou de um `.proto`; uma lista JSON envia várias mensagens.
+Collections, environments and `.proto` files live in a **private** repository of yours, as YAML, one file per request.
+Sign in with the `gh` CLI or a token (Contents: Read and write). It syncs by itself and merges changes from both sides;
+if the same field changed in both, you keep the two versions.
 
-## GitHub
+**Secrets are not uploaded**: variables marked as secret, and credentials typed in auth, headers, parameters or form
+fields whose name looks like a credential. They stay encrypted on your computer. Text in a raw body or URL goes as it is,
+so use `{{variables}}` there.
 
-Collections, ambientes e `.proto` ficam num repositório **privado**, em YAML, um arquivo por requisição. Entre com o login do `gh` ou com um token (Contents: Read and write). A sincronização roda 15 s depois de editar, ao abrir e a cada 10 minutos. Se a mesma requisição mudar dos dois lados no mesmo campo, ficam as duas: a do repositório ganha "(GitHub)" no nome.
+## AI agents
 
-**Segredos não vão para o GitHub**: variáveis com cadeado e credenciais digitadas em autenticação, headers, parâmetros e campos com nome de credencial. Ficam cifrados neste computador; cada pessoa preenche os seus. Texto no corpo ou na URL vai como está: ali, use `{{variavel}}`.
+![An agent asks for approval](docs/assets/screenshots/approval.png)
 
-## Agentes
+- **Assistant** (`⌘J`): your own Anthropic key, or any OpenAI-compatible provider, local ones included.
+- **MCP server** for Claude Code, Cursor, VS Code and Claude Desktop. Local connections only, with a token.
 
-- **Assistente** (⌘J): usa a sua chave da Anthropic ou um provedor compatível com OpenAI, inclusive local.
-- **MCP**: ligue em "Agentes externos" e cole a configuração no Claude Code, Cursor, VS Code ou Claude Desktop. Só aceita conexões deste computador, com token.
+GET, HEAD, OPTIONS and GraphQL queries go straight out. Anything else needs your approval, and so does changing a saved
+request or a variable, or taking a secret to a server you haven't used. Agents never see the value of a secret.
 
-GET, HEAD, OPTIONS e queries GraphQL saem direto. O resto pede a sua aprovação, assim como mudar uma requisição salva ou uma variável, ou levar um segredo a um servidor que você ainda não usou. Agentes não veem o valor dos segredos.
+## Contributing
 
-## Código
+See [CONTRIBUTING.md](CONTRIBUTING.md). For security problems, see [SECURITY.md](SECURITY.md).
 
-- `shared/`: modelo, variáveis, segredos e importadores, usados pelos dois lados
-- `electron/net/`: protocolos · `electron/ai/`: ferramentas, aprovações, MCP e assistente · `electron/github-sync.cts`
-- `src/`: interface em Vue
+## License
 
-`FLINT_PROFILE_DIR` usa outro perfil; `FLINT_GITHUB_API` aponta para outra API do GitHub.
+[MIT](LICENSE)
