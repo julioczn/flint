@@ -6,11 +6,12 @@ import { attempt, call, copy, mod, store, t, toast, wsOf } from '../lib/store'
 import CodeEditor from './CodeEditor.vue'
 import type { Lang } from './CodeEditor.vue'
 import Icon from './Icon.vue'
+import Tabs from './Tabs.vue'
 
 const r = computed(() => store.req!)
 const res = computed(() => (store.result?.requestId === r.value.id ? store.result : null))
 const running = computed(() => (store.running?.requestId === r.value.id ? store.running : null))
-const heads = ref(false)
+const tab = ref('body')
 const raw = ref(false)
 const wrap = ref(true)
 
@@ -94,12 +95,12 @@ const hour = (at: number) => new Date(at).toLocaleTimeString('pt-BR')
       <div v-if="res.missing" class="err soft"><Icon name="info" :size="14" />{{ t('Foi no corpo sem valor: {names}', { names: missing }) }}</div>
       <div v-if="res.truncated && !/event-stream/.test(res.contentType)" class="err soft"><Icon name="info" :size="14" />{{ t('Resposta grande: aqui está só o começo. Salve num arquivo para ver tudo.') }}</div>
 
-      <button v-if="res.headers.length" class="hd" :aria-expanded="heads" @click="heads = !heads"><Icon name="chevron" :size="11" class="chev" :class="{ open: heads }" /> Headers <span>{{ res.headers.length + (res.trailers?.length || 0) }}</span></button>
-      <div v-if="heads" class="heads">
+      <Tabs v-if="res.headers.length" v-model="tab" :label="t('Partes da resposta')" :tabs="[{ id: 'body', label: t('Corpo') }, { id: 'headers', label: 'Headers', note: String(res.headers.length + (res.trailers?.length || 0)) }]" />
+      <div v-if="tab === 'headers' && res.headers.length" class="heads">
         <div v-for="([k, v], i) in [...res.headers, ...(res.trailers || [])]" :key="i"><span>{{ k }}</span><span>{{ v }}</span></div>
       </div>
 
-      <div v-if="res.image" class="img"><img :src="res.image" alt="" /></div>
+      <div v-else-if="res.image" class="img"><img :src="res.image" alt="" /></div>
       <div v-else-if="res.binary" class="empty"><Icon name="file" :size="26" />{{ t('Conteúdo binário ({type})', { type: res.contentType || '?' }) }}<button class="btn" @click="save">{{ t('Salvar num arquivo') }}</button></div>
       <div v-else-if="res.body" class="body"><CodeEditor :key="res.runId" :model-value="body" :lang="lang" read-only :wrap="wrap" /></div>
       <div v-else-if="res.status !== null" class="empty">{{ t('Resposta sem corpo') }}</div>
@@ -124,12 +125,7 @@ const hour = (at: number) => new Date(at).toLocaleTimeString('pt-BR')
 .err span { flex: 1; min-width: 0; word-break: break-word; }
 .err .icon, .err .btn { flex: none; }
 .err.soft { border-left-color: var(--fg-4); color: var(--fg-2); font-size: 12px; }
-.hd { display: flex; align-items: center; gap: 7px; flex: none; height: 30px; padding: 0 14px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg-3); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; }
-.hd:hover { color: var(--fg); }
-.hd span { color: var(--fg-4); font-weight: 400; }
-.chev { transition: transform 0.12s; }
-.chev.open { transform: rotate(90deg); }
-.heads { flex: none; max-height: 40%; overflow: auto; padding: 6px 14px; border-bottom: 1px solid var(--line); font: 11.5px/1.7 var(--mono); user-select: text; }
+.heads { flex: 1; min-height: 0; overflow: auto; padding: 8px 14px; font: 11.5px/1.7 var(--mono); user-select: text; }
 .heads div { display: flex; gap: 12px; }
 .heads span:first-child { flex: none; width: 190px; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; }
 .heads span:last-child { min-width: 0; word-break: break-all; }

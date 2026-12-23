@@ -12,6 +12,7 @@ import { xml } from '@codemirror/lang-xml'
 import { graphql } from 'cm6-graphql'
 import { buildSchema } from 'graphql'
 import { completeVars, editorTheme, highlight, variables, varsChanged } from '../lib/editor'
+import { pairs } from '../lib/pairs.mts'
 import { send, vars } from '../lib/store'
 
 export type Lang = 'json' | 'xml' | 'graphql' | 'text'
@@ -24,8 +25,8 @@ const lang = new Compartment()
 const wrap = new Compartment()
 
 function language(): Extension {
-  if (props.lang === 'json') return json()
-  if (props.lang === 'xml') return xml()
+  if (props.lang === 'json') return [json(), pairs('json')]
+  if (props.lang === 'xml') return [xml(), pairs('xml')]
   if (props.lang === 'graphql') {
     try {
       return graphql(props.schema ? buildSchema(props.schema, { assumeValid: true }) : undefined)

@@ -6,7 +6,7 @@
 
 <p align="center">
   Cliente de API gratuito e aberto para HTTP, GraphQL, JSON-RPC, gRPC e WebSocket.<br>
-  Uma requisição por vez, sem tabs, com assistente de AI e servidor MCP. Irmão do <a href="https://github.com/julioczn/graphite">Graphite</a>.
+  Uma requisição por vez, com assistente de AI e servidor MCP. Irmão do <a href="https://github.com/julioczn/graphite">Graphite</a>.
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@ Se o `npm install` não baixar o Electron, rode `node node_modules/electron/inst
 - Ao renomear, `pasta/nome` move a requisição para a pasta. Também dá para arrastar.
 - Importa cURL e arquivos do Postman (collection v2 e ambiente).
 
-**Variáveis**: `{{nome}}` em qualquer campo, com o valor do ambiente ativo. Prontas: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoDate}}`, `{{$randomInt}}`. Em "Guardar da resposta", um caminho como `data.token` vira variável depois de cada envio com sucesso.
+**Variáveis**: `{{nome}}` em qualquer campo, com o valor do ambiente ativo. Prontas: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoDate}}`, `{{$randomInt}}`. Em "Capturar", um caminho como `data.token` vira variável depois de cada envio com sucesso.
 
 **GraphQL**: "Buscar schema" liga o autocomplete. **gRPC**: os métodos vêm da reflection do servidor ou de um `.proto`; uma lista JSON envia várias mensagens.
 

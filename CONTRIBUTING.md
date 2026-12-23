@@ -30,7 +30,7 @@ If Electron's binary is missing after the install, run `node node_modules/electr
 
 ## Guidelines
 
-- One request on screen and **no tabs**: that is the point of the app.
+- One request on screen, with its parts in tabs. No tabs of open requests: that is the point of the app.
 - User-facing text goes through `t()`, with the Portuguese text as the key.
 - Agents must never get a secret's value, nor change data without the user's approval. The tests check it: extend them.
 - Strict TypeScript, erasable syntax only (no enums, namespaces or parameter properties).

@@ -6,7 +6,7 @@
 
 <p align="center">
   A free, open-source API client for HTTP, GraphQL, JSON-RPC, gRPC and WebSocket.<br>
-  One request at a time, no tabs, with an AI assistant and an MCP server. Sibling of <a href="https://github.com/julioczn/graphite">Graphite</a>.
+  One request at a time, with an AI assistant and an MCP server. Sibling of <a href="https://github.com/julioczn/graphite">Graphite</a>.
 </p>
 
 <p align="center">
@@ -37,7 +37,7 @@ If Electron's binary is missing after the install, run `node node_modules/electr
 
 ## Features
 
-- **No tabs**: one request on screen, its parts stacked in collapsible sections. `⌘K` jumps to any request or environment,
+- **One request on screen**, not a row of open ones. `⌘K` jumps to any request or environment,
   `⌘[` goes back, `⌘Enter` sends, and everything saves itself.
 - **HTTP**: JSON, forms, files, XML; auth inherited from the collection; live event streams.
 - **GraphQL** with autocomplete from the server's schema, **JSON-RPC**, and **WebSocket**.

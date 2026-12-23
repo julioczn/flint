@@ -6,7 +6,8 @@ import type { GrpcMethod } from '../../shared/bridge.mts'
 import { fromCurl, isCurl, splitUrl } from '../../shared/importers.mts'
 import { attempt, call, cancel, copy, inheritedAuth, mod, send, store, t, toast, wsOf, wsToggle } from '../lib/store'
 import Icon from './Icon.vue'
-import Section from './Section.vue'
+import Tabs from './Tabs.vue'
+import type { TabItem } from './Tabs.vue'
 import KvTable from './KvTable.vue'
 import AuthEditor from './AuthEditor.vue'
 import CodeEditor from './CodeEditor.vue'
@@ -37,6 +38,7 @@ function onPaste(text: string, done: () => void) {
     done()
     const { name: _n, ...patch } = fromCurl(text)
     Object.assign(r.value, { kind: 'http', params: [], headers: [], bodyType: 'none', body: '', fields: [], auth: { type: 'inherit' } }, patch)
+    tab.value = r.value.bodyType === 'none' ? 'params' : 'body'
     toast(t('Requisição preenchida a partir do cURL'), 'success')
   }
 }
@@ -103,9 +105,35 @@ async function curl() {
   if (c) copy(c)
 }
 
-const optionsNote = computed(() => [r.value.timeout !== 30 && `${r.value.timeout} s`, !r.value.redirects && t('sem redirecionar'), !r.value.verifyTls && t('TLS sem verificar')].filter(Boolean).join(' · '))
-const main = ref<HTMLElement | null>(null)
-watch(() => r.value.id, () => main.value?.scrollTo(0, 0))
+// --- tabs: what is sent comes first; each request remembers the one it was on ---
+const DOT = '•'
+const optionsChanged = computed(() => r.value.timeout !== 30 || !r.value.redirects || !r.value.verifyTls)
+const tabs = computed<TabItem[]>(() => {
+  const { kind } = r.value
+  const params = { id: 'params', label: t('Parâmetros'), note: count(r.value.params) }
+  const main: TabItem[] =
+    kind === 'http' ? [params, { id: 'body', label: t('Corpo'), note: r.value.bodyType === 'none' ? '' : DOT }]
+    : kind === 'graphql' ? [{ id: 'body', label: 'Query' }, { id: 'variables', label: t('Variáveis'), note: r.value.variables.trim() ? DOT : '' }]
+    : [{ id: 'body', label: kind === 'jsonrpc' ? t('Chamada') : t('Mensagem') }]
+  return [
+    ...main,
+    { id: 'headers', label: kind === 'grpc' ? 'Metadata' : 'Headers', note: count(r.value.headers) },
+    { id: 'auth', label: t('Autenticação'), note: (r.value.auth.type === 'inherit' ? inheritedAuth.value : r.value.auth).type === 'none' ? '' : DOT },
+    ...(kind === 'http' || kind === 'grpc' ? [] : [params]),
+    ...(kind === 'ws' ? [] : [{ id: 'captures', label: t('Capturar'), note: count(r.value.captures) }]),
+    { id: 'options', label: t('Opções'), note: optionsChanged.value ? DOT : '' },
+  ]
+})
+const picked = reactive<Record<string, string>>({})
+const tab = computed({
+  get: () => {
+    const want = picked[r.value.id] || (r.value.kind === 'http' && r.value.bodyType !== 'none' ? 'body' : '')
+    return tabs.value.some((x) => x.id === want) ? want : tabs.value[0].id
+  },
+  set: (id) => { picked[r.value.id] = id },
+})
+// Decided when the request opens: picking a body type later doesn't move the user.
+watch(() => r.value.id, () => { picked[r.value.id] ||= tab.value }, { immediate: true })
 </script>
 
 <template>
@@ -126,91 +154,89 @@ watch(() => r.value.id, () => main.value?.scrollTo(0, 0))
       <button v-else class="btn primary go" :title="`${mod}Enter`" @click="send"><Icon name="send" :size="13" /> {{ t('Enviar') }}</button>
     </div>
 
-    <div ref="main" :key="r.id" class="parts">
-      <!-- What is sent comes first -->
-      <template v-if="r.kind === 'graphql'">
-        <Section title="Query" open :note="schema ? t('com o schema do servidor') : ''">
-          <template #tools><button class="btn ghost sm" :disabled="loading" @click="describe"><Icon name="download" :size="12" /> {{ loading ? t('Buscando…') : schema ? t('Atualizar schema') : t('Buscar schema') }}</button></template>
-          <div class="ed tall"><CodeEditor v-model="r.query" lang="graphql" :schema="schema" :placeholder="'query {\n  \n}'" /></div>
-        </Section>
-        <Section :title="t('Variáveis da query')" :open="!!r.variables">
-          <template #tools><button class="btn ghost sm" @click="format('variables')"><Icon name="format" :size="12" /> {{ t('Formatar') }}</button></template>
-          <div class="ed short"><CodeEditor v-model="r.variables" lang="json" placeholder="{ }" /></div>
-        </Section>
-      </template>
+    <Tabs v-model="tab" :tabs="tabs" :label="t('Partes da requisição')" />
+    <div :key="`${r.id}/${r.kind}/${tab}`" class="pane" role="tabpanel">
+      <template v-if="tab === 'body'">
+        <template v-if="r.kind === 'http'">
+          <div class="tools">
+            <select v-model="r.bodyType" class="input kind" :aria-label="t('Tipo do corpo')"><option v-for="b in BODIES" :key="b.id" :value="b.id">{{ b.label }}</option></select>
+            <span class="grow" />
+            <button v-if="r.bodyType === 'json'" class="btn ghost sm" @click="format('body')"><Icon name="format" :size="12" /> {{ t('Formatar') }}</button>
+          </div>
+          <KvTable v-if="r.bodyType === 'form' || r.bodyType === 'multipart'" :rows="r.fields" :files="r.bodyType === 'multipart'" />
+          <div v-else-if="r.bodyType !== 'none'" class="ed"><CodeEditor v-model="body" :lang="r.bodyType === 'json' || r.bodyType === 'xml' ? r.bodyType : 'text'" /></div>
+          <div v-else class="hint">{{ t('Sem corpo.') }}</div>
+        </template>
 
-      <template v-else-if="r.kind === 'jsonrpc'">
-        <Section :title="t('Método')" open><div class="input line"><VarInput v-model="r.rpcMethod" placeholder="user.get" /></div></Section>
-        <Section :title="t('Parâmetros')" open>
-          <template #tools><button class="btn ghost sm" @click="format('body')"><Icon name="format" :size="12" /> {{ t('Formatar') }}</button></template>
-          <div class="ed"><CodeEditor v-model="body" lang="json" placeholder="{ }  ·  [ ]" /></div>
-        </Section>
-      </template>
+        <template v-else-if="r.kind === 'graphql'">
+          <div class="tools">
+            <span class="hint grow">{{ schema ? t('com o schema do servidor') : '' }}</span>
+            <button class="btn ghost sm" :disabled="loading" @click="describe"><Icon name="download" :size="12" /> {{ loading ? t('Buscando…') : schema ? t('Atualizar schema') : t('Buscar schema') }}</button>
+          </div>
+          <div class="ed"><CodeEditor v-model="r.query" lang="graphql" :schema="schema" :placeholder="'query {\n  \n}'" /></div>
+        </template>
 
-      <template v-else-if="r.kind === 'grpc'">
-        <Section :title="t('Método')" open :note="method ? TYPES[method.type] : ''">
-          <template #tools><button class="btn ghost sm" :disabled="loading || !r.url" @click="describe"><Icon name="refresh" :size="12" /> {{ loading ? t('Buscando…') : t('Buscar métodos') }}</button></template>
-          <div class="grpc">
-            <select class="input" :value="r.proto" :aria-label="t('Definição do serviço')" @change="onProto(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = r.proto">
+        <template v-else-if="r.kind === 'jsonrpc'">
+          <div class="tools">
+            <div class="input line"><VarInput v-model="r.rpcMethod" :placeholder="t('Método, ex.: user.get')" /></div>
+            <button class="btn ghost sm" @click="format('body')"><Icon name="format" :size="12" /> {{ t('Formatar') }}</button>
+          </div>
+          <div class="ed"><CodeEditor v-model="body" lang="json" :placeholder="t('Parâmetros: { } ou [ ]')" /></div>
+        </template>
+
+        <template v-else-if="r.kind === 'grpc'">
+          <div class="tools">
+            <select class="input proto" :value="r.proto" :aria-label="t('Definição do serviço')" @change="onProto(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = r.proto">
               <option value="">{{ t('Reflection do servidor') }}</option>
               <option v-for="p in store.doc.protos" :key="p.id" :value="p.id">{{ p.id }}</option>
               <option value="+">{{ t('Adicionar .proto…') }}</option>
             </select>
-            <select v-if="grpc?.length" class="input mono" :value="r.rpcMethod" :aria-label="t('Método')" @change="pickMethod(($event.target as HTMLSelectElement).value)">
+            <select v-if="grpc?.length" class="input line mono" :value="r.rpcMethod" :aria-label="t('Método')" @change="pickMethod(($event.target as HTMLSelectElement).value)">
               <option v-if="!method" :value="r.rpcMethod">{{ r.rpcMethod || t('Escolha') }}</option>
               <option v-for="m in grpc" :key="m.path" :value="m.path">{{ m.path }}</option>
             </select>
             <div v-else class="input line"><VarInput v-model="r.rpcMethod" :placeholder="t('pacote.Servico/Metodo')" /></div>
           </div>
-        </Section>
-        <Section :title="t('Mensagem')" open>
-          <template #tools>
+          <div class="tools">
+            <span class="hint grow">{{ method ? TYPES[method.type] : '' }}</span>
+            <button class="btn ghost sm" :disabled="loading || !r.url" @click="describe"><Icon name="refresh" :size="12" /> {{ loading ? t('Buscando…') : t('Buscar métodos') }}</button>
             <button v-if="method" class="btn ghost sm" @click="r.body = method.template">{{ t('Exemplo') }}</button>
             <button class="btn ghost sm" @click="format('body')"><Icon name="format" :size="12" /> {{ t('Formatar') }}</button>
-          </template>
+          </div>
           <div class="ed"><CodeEditor v-model="body" lang="json" placeholder="{ }" /></div>
-        </Section>
+        </template>
+
+        <div v-else class="ed"><CodeEditor v-model="body" :lang="/^\s*[{[]/.test(body) ? 'json' : 'text'" /></div>
       </template>
 
-      <Section v-else-if="r.kind === 'ws'" :title="t('Mensagem')" open>
-        <div class="ed"><CodeEditor v-model="body" :lang="/^\s*[{[]/.test(body) ? 'json' : 'text'" /></div>
-      </Section>
+      <template v-else-if="tab === 'variables'">
+        <div class="tools"><span class="grow" /><button class="btn ghost sm" @click="format('variables')"><Icon name="format" :size="12" /> {{ t('Formatar') }}</button></div>
+        <div class="ed"><CodeEditor v-model="r.variables" lang="json" placeholder="{ }" /></div>
+      </template>
 
-      <Section v-if="r.kind !== 'grpc'" :title="t('Parâmetros da URL')" :note="count(r.params)" :open="r.kind === 'http' || r.params.length > 0"><KvTable :rows="r.params" /></Section>
-
-      <Section v-if="r.kind === 'http'" :title="t('Corpo')" :open="r.bodyType !== 'none' || !['GET', 'HEAD', 'OPTIONS'].includes(r.method)">
-        <template #tools>
-          <button v-if="r.bodyType === 'json'" class="btn ghost sm" @click="format('body')"><Icon name="format" :size="12" /> {{ t('Formatar') }}</button>
-          <select v-model="r.bodyType" class="input small" :aria-label="t('Tipo do corpo')"><option v-for="b in BODIES" :key="b.id" :value="b.id">{{ b.label }}</option></select>
-        </template>
-        <KvTable v-if="r.bodyType === 'form' || r.bodyType === 'multipart'" :rows="r.fields" :files="r.bodyType === 'multipart'" />
-        <div v-else-if="r.bodyType !== 'none'" class="ed"><CodeEditor v-model="body" :lang="r.bodyType === 'json' || r.bodyType === 'xml' ? r.bodyType : 'text'" /></div>
-        <div v-else class="hint">{{ t('Sem corpo.') }}</div>
-      </Section>
-
-      <Section :title="r.kind === 'grpc' ? 'Metadata' : 'Headers'" :note="count(r.headers)" :open="r.headers.length > 0"><KvTable :rows="r.headers" /></Section>
-      <Section :title="t('Autenticação')" :note="r.auth.type === 'inherit' ? (inheritedAuth.type === 'none' ? '' : t('da collection {name}', { name: collection?.name })) : r.auth.type" :open="!['inherit', 'none'].includes(r.auth.type)">
+      <KvTable v-else-if="tab === 'params'" :rows="r.params" />
+      <KvTable v-else-if="tab === 'headers'" :rows="r.headers" />
+      <template v-else-if="tab === 'auth'">
         <AuthEditor :auth="r.auth" :inherited="inheritedAuth" @change="r.auth = $event" />
-      </Section>
-      <Section v-if="r.kind !== 'ws'" :title="t('Guardar da resposta')" :note="count(r.captures)" :open="r.captures.length > 0">
+        <div v-if="r.auth.type === 'inherit'" class="hint">{{ t('Usa a autenticação definida na collection {name}.', { name: collection?.name }) }}</div>
+      </template>
+      <template v-else-if="tab === 'captures'">
         <KvTable :rows="r.captures" :key-label="t('Variável, ex.: token')" :value-label="t('Caminho no JSON, ex.: data.token')" />
         <div class="hint">{{ t('Depois de cada envio com sucesso, o valor vai para a variável no ambiente ativo.') }}</div>
-      </Section>
-      <Section :title="t('Opções')" :note="optionsNote">
-        <div class="opts">
-          <label class="check">{{ t('Tempo limite') }} <input v-model.number="r.timeout" class="input num" type="number" min="1" max="600" /> s</label>
-          <label v-if="http" class="check"><input v-model="r.redirects" type="checkbox" /> {{ t('Seguir redirecionamentos') }}</label>
-          <label class="check"><input v-model="r.verifyTls" type="checkbox" /> {{ t('Verificar TLS') }}</label>
-          <button v-if="http" class="btn sm" @click="curl"><Icon name="copy" :size="12" /> {{ t('Copiar como cURL') }}</button>
-        </div>
-      </Section>
+      </template>
+      <div v-else class="opts">
+        <label class="check">{{ t('Tempo limite') }} <input v-model.number="r.timeout" class="input num" type="number" min="1" max="600" /> s</label>
+        <label v-if="http" class="check"><input v-model="r.redirects" type="checkbox" /> {{ t('Seguir redirecionamentos') }}</label>
+        <label class="check"><input v-model="r.verifyTls" type="checkbox" /> {{ t('Verificar TLS') }}</label>
+        <button v-if="http" class="btn sm" @click="curl"><Icon name="copy" :size="12" /> {{ t('Copiar como cURL') }}</button>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .rv { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.bar { display: flex; gap: 8px; flex: none; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.bar { display: flex; gap: 8px; flex: none; padding: 12px 14px 6px; }
 .bar .btn { height: 34px; }
 .url { display: flex; flex: 1; align-items: center; min-width: 0; height: 34px; padding-right: 10px; border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--surface-1); }
 .url:hover { border-color: var(--line-3); }
@@ -218,17 +244,15 @@ watch(() => r.value.id, () => main.value?.scrollTo(0, 0))
 .verb { flex: none; width: 112px; height: 100%; margin-right: 10px; padding: 0 8px 0 10px; border: 0; border-right: 1px solid var(--line-2); background: transparent; color: var(--fg); font: 700 12px var(--mono); outline: 0; cursor: pointer; }
 .verb option, .verb optgroup { background: var(--surface-3); }
 .go { min-width: 92px; justify-content: center; }
-.parts { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 24px; }
-.ed { height: 220px; min-height: 80px; resize: vertical; overflow: hidden; border: 1px solid var(--line-2); border-radius: 7px; background: var(--surface-1); }
+.pane { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow: auto; padding: 10px 14px 14px; }
+.pane > * { flex: none; }
+.pane > .ed { flex: 1; min-height: 90px; overflow: hidden; border: 1px solid var(--line-2); border-radius: 7px; background: var(--surface-1); }
 .ed:focus-within { border-color: var(--line-3); }
-.ed.tall { height: 280px; }
-.ed.short { height: 110px; }
-.line { display: flex; }
-.grpc { display: flex; gap: 6px; }
-.grpc > :first-child { flex: none; width: 200px; }
-.grpc > :last-child { flex: 1; min-width: 0; }
-.small { flex: none; width: auto; height: 24px; font-size: 12px; }
-.hint { margin-top: 6px; color: var(--fg-4); font-size: 12px; }
-.opts { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+.tools { display: flex; align-items: center; gap: 6px; }
+.line { display: flex; flex: 1; min-width: 0; }
+.kind { flex: none; width: 170px; }
+.proto { flex: none; width: 190px; }
+.hint { color: var(--fg-4); font-size: 12px; }
+.opts { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 4px 0; }
 .num { width: 64px; height: 26px; }
 </style>
