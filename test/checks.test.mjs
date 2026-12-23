@@ -54,7 +54,8 @@ test('code: what it sends is what Flint sends', async (t) => {
     curl: process.platform !== 'win32' && (async (code) => (await promisify(execFile)('sh', ['-c', code.replace(/^curl/, 'curl -s')])).stdout),
     js: async (code) => { fs.writeFileSync(path.join(dir, 'a.mjs'), code); return (await promisify(execFile)(process.execPath, [path.join(dir, 'a.mjs')])).stdout },
     python: has('python3', '-c', 'import requests') && (async (code) => { fs.writeFileSync(path.join(dir, 'a.py'), code); return (await promisify(execFile)('python3', ['-X', 'utf8', path.join(dir, 'a.py')])).stdout }),
-    go: has('go', 'version') && (async (code) => { fs.writeFileSync(path.join(dir, 'a.go'), code); return (await promisify(execFile)('go', ['run', path.join(dir, 'a.go')])).stdout }),
+    // Go compiles its standard library first: over the time limit on Windows runners.
+    go: process.platform !== 'win32' && has('go', 'version') && (async (code) => { fs.writeFileSync(path.join(dir, 'a.go'), code); return (await promisify(execFile)('go', ['run', path.join(dir, 'a.go')])).stdout }),
   }
   const clean = (x) => x.replace(/^200 /, '').trim()
   await Promise.all(Object.entries(run).filter(([, f]) => f).map(async ([lang, f]) => {
