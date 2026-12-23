@@ -14,15 +14,52 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-555"></a>
 </p>
 
-<p align="center"><a href="README.pt-BR.md">Português</a></p>
+<p align="center">
+  <a href="https://github.com/julioczn/flint/releases/latest">Download</a> ·
+  <a href="README.pt-BR.md">Português</a>
+</p>
 
 ![Flint](docs/assets/screenshots/http.png)
 
 > The interface is in Brazilian Portuguese only, for now.
 
-## Run it
+## Install
 
-There are no downloads yet: build it from source with Node.js 22.18+.
+Download the latest build from **[Releases](https://github.com/julioczn/flint/releases/latest)**. Flint doesn't update
+itself yet: to update, install the new version over the old one.
+
+### macOS (Apple Silicon and Intel)
+
+Open `Flint-<version>-arm64.dmg` (Apple Silicon) or `-x64.dmg` (Intel) and drag Flint to Applications.
+
+The app is ad-hoc signed but **not notarized** (no paid Apple Developer ID), so Gatekeeper blocks the first launch.
+Either go to **System Settings → Privacy & Security → Open Anyway**, or run:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Flint.app
+```
+
+### Windows (x64, Windows 10 or 11)
+
+Run `Flint-Setup-<version>.exe` (installs for your user only, no admin rights), or unzip the portable
+`Flint-<version>-win-x64.zip` and run `Flint.exe`. Neither is code-signed yet: if SmartScreen says "Windows protected
+your PC", click **More info → Run anyway**.
+
+### Linux (x64)
+
+```bash
+sudo apt install ./flint-apiclient_<version>_amd64.deb        # Debian, Ubuntu, Mint, Pop!_OS
+sudo dnf install ./flint-apiclient-<version>.x86_64.rpm       # Fedora, RHEL, Rocky, AlmaLinux, CentOS Stream
+sudo pacman -U ./flint-apiclient-<version>-x86_64.pacman      # Arch, Manjaro, EndeavourOS
+```
+
+The command is `flint`; the package is `flint-apiclient` because `flint` is a number theory library in those
+distributions. Or use the portable `Flint-<version>.AppImage` (`chmod +x` and run). Secrets are encrypted with the
+desktop's keyring (GNOME Keyring, KWallet); without one, they are only obfuscated on disk.
+
+## Build from source
+
+With Node.js 22.18+:
 
 ```sh
 git clone https://github.com/julioczn/flint.git && cd flint
