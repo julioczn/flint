@@ -184,7 +184,7 @@
     "electron-builder": "^26.18.0",
     "socket.io": "^4.8.4",
     "typescript": "~6.0.3",
-    "vite": "^8.4.5",
+    "vite": "^8.4.6",
     "vue": "^3.5.48",
     "vue-tsc": "^3.4.4",
     "wait-on": "^9.5.1"
